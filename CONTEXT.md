@@ -18,12 +18,13 @@ Además, la rúbrica del primer parcial (sección *Fortalecimiento Bases de Dato
 |---|---|---|
 | BD | PostgreSQL 18 (local, probado en 17 y 18; mínimo 13) | `db/DDL.sql` |
 | Caché de login | Redis nativo en WSL2 (Ubuntu), sin Docker (guía: `docs/REDIS_WSL.md`) | solo para login |
+| Analítica | MongoDB 9.0 en WSL2 (Ubuntu), BD `dogato_analitica` (guía: `docs/MONGO_WSL.md`) | KPIs, bitácora y ETL (`etl/`: `python -m etl.run`; datos demo: `python -m db.historico_demo`) |
 | Backend | Python + FastAPI + SQLAlchemy 2 + psycopg 3 | `C:\Users\gh0st\Desktop\API_dog-ato` (este repo) |
 | Frontend | React 19 + Vite + Tailwind 4 + framer-motion + lucide-react | `C:\Users\gh0st\Desktop\APP_dog-ato` |
 | Despliegue | Vercel (propuesta); front en https://appdog-ato.vercel.app (versión mockup) | — |
 
 ## 4. Base de datos (fuente de verdad: `db/DDL.sql`, único .sql del repo; modelo ER en `docs/modelo_er.md`)
-Script único: borra y recrea la BD `dogato` (¡solo desarrollo!), crea estructura, funciones, triggers, seguridad y datos demo. Ejecutar:
+Script único: borra y recrea la BD `dogato` (¡solo desarrollo!; otro nombre con `-v bd=<nombre>`), crea estructura, funciones, triggers, seguridad y datos demo. Ejecutar:
 `psql -U postgres -f db/DDL.sql` (Windows: `& "C:\Program Files\PostgreSQL\18\bin\psql.exe" -U postgres -f ...`). Requiere psql (usa `\connect`); no sirve la Query Tool de pgAdmin.
 
 ### Tablas (PK `id_<tabla>` GENERATED ALWAYS AS IDENTITY, INTEGER)
@@ -61,7 +62,8 @@ Script único: borra y recrea la BD `dogato` (¡solo desarrollo!), crea estructu
 - Seguridad: usuario anónimo `default` deshabilitado y usuario ACL `dogato_api` con la contraseña definida en `/etc/redis/redis.conf`; el API usa las mismas credenciales desde `.env` (`REDIS_USER`, `REDIS_PASSWORD`, `REDIS_HOST`, `REDIS_PORT`).
 - Acceso por consola (en Ubuntu): `redis-cli --user dogato_api --pass <clave> --no-auth-warning`.
 - Se probó una versión con Docker y se descartó; no debe haber `docker-compose.yml` para Redis.
-- Diseño (prefijo `dogato:`): `cred:{email}` caché de credenciales (TTL 10 min); `sesion:{token}` sesión con usuario, menú y permisos (TTL 8 h renovable); `intentos:{email}` intentos fallidos (bloqueo tras 5, TTL 15 min). Token opaco (`secrets.token_urlsafe`) en `Authorization: Bearer`, no JWT. Logout borra la sesión. Si cambian permisos o estado de un usuario, se borran sus sesiones. Si Redis cae, el login funciona contra Postgres.
+- Diseño (prefijo `dogato:`, configurable con `REDIS_PREFIJO`; las pruebas usan `dogato_test:`): `cred:{email}` caché de credenciales (TTL 10 min); `sesion:{token}` sesión con usuario, menú y permisos (TTL 8 h renovable); `usuario_sesiones:{id}` índice de tokens del usuario (se renueva junto con la sesión; corregido el 2026-11-20: antes vencía a las 8 h del login y la invalidación ya no encontraba la sesión); `intentos:{email}` intentos fallidos (bloqueo tras 5, TTL 15 min).
+- **Bitácora para los KPIs** (`services/bitacora_service.py`, desde 2026-11-20): Stream `bitacora:login` con los eventos `login_ok`, `login_fallido` (motivo `credenciales`/`inactivo`), `bloqueo`, `login_bloqueado` y `logout` (campos tipo, email, id_usuario —vacío si el correo no existe—, fecha; tope ~100 000 entradas), y SET `actividad:{AAAA-MM-DD}` con los id_usuario que usaron la plataforma ese día (TTL 40 días). El ETL los extrae (`XRANGE` por marca de tiempo, `SMEMBERS`). Plan de la entrega: `docs/PLAN_ENTREGA_KPIS.md`. Token opaco (`secrets.token_urlsafe`) en `Authorization: Bearer`, no JWT. Logout borra la sesión. Si cambian permisos o estado de un usuario, se borran sus sesiones. Si Redis cae, el login funciona contra Postgres.
 - Postgres sigue siendo la fuente de verdad; Redis nunca guarda datos de negocio.
 
 ## 6. Estado actual del código (2026-10-02)
@@ -72,7 +74,7 @@ Script único: borra y recrea la BD `dogato` (¡solo desarrollo!), crea estructu
   **Fase 6 implementada:** `routers/{roles,perfiles,modulos}.py` + `services/seguridad_service.py` + `models/seguridad.py`. Roles/perfiles/módulos: listar, crear, editar y `PATCH /{id}/estado` (sin DELETE); matriz `GET|PUT /perfiles/{id}/permisos` (mapa `{CODIGO_MODULO: [PERMISOS]}`, reemplazo completo, exige LEER para cualquier otro permiso y solo sobre opciones con ruta); `GET /modulos/permisos`. Protecciones anti-bloqueo y de elementos del sistema documentadas en `docs/PLAN_FASES.md`. Tras cada cambio se sincroniza Redis (`auth_service.invalidar_usuarios` / `invalidar_todas` / `refrescar_sesion`).
   Frontend: `src/features/seguridad/` (RolesTab, PerfilesTab, ModulosTab → MatrizPermisos + CatalogoModulos, formularios) y `src/config/iconos.js`; `AuthContext.actualizarSesion()` recarga menú/permisos tras guardar.
   Si Redis cae: se omiten caché y bloqueo, pero el login responde 503 porque las sesiones solo existen en Redis.
-  Pruebas: `venv\Scripts\python -m pytest tests -q` (requieren Postgres con la BD demo completa y Redis encendido). Ejecutar API: `venv\Scripts\python -m uvicorn main:app --reload` → Swagger en http://localhost:8000/docs.
+  Pruebas: `venv\Scripts\python -m pytest tests -q` (56; requieren Postgres con la BD demo completa y Redis encendido; usar la BD aislada `psql -U postgres -v bd=dogato_test -f db/DDL.sql` + `DATABASE_URL` apuntando a ella, ver README). Ejecutar API: `venv\Scripts\python -m uvicorn main:app --reload` → Swagger en http://localhost:8000/docs.
 - **Frontend (Fase 3 hecha):** el login y el menú ya son reales. `src/api/` (cliente HTTP con token Bearer), `AuthContext` (login/logout/`/auth/me`, `puede(modulo, permiso)`; en `localStorage` solo token + origen), `Sidebar` y `DashboardPage` dibujan el menú que llega de la BD, `src/config/modulos.jsx` asocia `codigo` de módulo → pantalla e icono (módulos sin pantalla muestran "en construcción"). La sidebar muestra "Credenciales validadas desde Redis/PostgreSQL" (campo `origen_credenciales` del login) para la demo. `VITE_API_URL` en `.env.local` (ejemplo en `.env.example`; configurarlo también en Vercel).
   **Fase 5 hecha:** `DataContext` y `mockData` ya no existen; cada pestaña usa `useRecurso(<funcion de src/api/recursos.js>)` con estados de carga/error (`components/ui/Estados.jsx`); los formularios (propietario con tipo de documento, mascota, cita, completar cita, veterinario) envían al API y muestran sus errores; botones según permisos. Pendiente opcional: editar registros desde la interfaz (el API ya tiene PUT), paginación.
 

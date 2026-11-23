@@ -1,8 +1,10 @@
+from datetime import date
+
 import redis
 
 from core.config import settings
 
-PREFIJO = "dogato:"
+PREFIJO = settings.redis_prefijo
 
 # Timeouts cortos: si Redis cae, el API responde rápido en vez de quedarse colgado.
 cliente = redis.Redis(
@@ -31,6 +33,18 @@ def clave_credenciales(email: str) -> str:
 
 def clave_intentos(email: str) -> str:
     return f"{PREFIJO}intentos:{email}"
+
+
+def clave_bitacora_login() -> str:
+    return f"{PREFIJO}bitacora:login"
+
+
+def clave_actividad(dia: date) -> str:
+    return f"{PREFIJO}actividad:{dia.isoformat()}"
+
+
+def clave_actividad_patron() -> str:
+    return f"{PREFIJO}actividad:*"
 
 
 def redis_disponible() -> bool:

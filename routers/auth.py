@@ -21,4 +21,4 @@ def me(sesion: dict = Depends(get_sesion)):
 
 @router.post("/logout", status_code=204)
 def logout(sesion: dict = Depends(get_sesion)):
-    auth_service.cerrar_sesion(sesion["token"], sesion["usuario"]["id_usuario"])
+    auth_service.cerrar_sesion(sesion["token"], sesion["usuario"]["id_usuario"], sesion["usuario"]["email"])

@@ -32,7 +32,7 @@ def client():
 @pytest.fixture(autouse=True)
 def limpiar_redis():
     def limpiar():
-        for patron in ("dogato:intentos:*", "dogato:cred:*"):
+        for patron in (f"{rc.PREFIJO}intentos:*", f"{rc.PREFIJO}cred:*"):
             for k in rc.cliente.scan_iter(patron):
                 rc.cliente.delete(k)
 
@@ -52,7 +52,7 @@ def cabecera(token):
 def test_health(client):
     r = client.get("/health")
     assert r.status_code == 200
-    assert r.json() == {"status": "ok", "postgres": "ok", "redis": "ok"}
+    assert r.json() == {"status": "ok", "postgres": "ok", "redis": "ok", "mongo": "ok"}
 
 
 def test_login_admin_devuelve_menu_completo_y_guarda_sesion_en_redis(client):
@@ -64,15 +64,17 @@ def test_login_admin_devuelve_menu_completo_y_guarda_sesion_en_redis(client):
     assert carpetas == {
         "SEGURIDAD": ["SEG_VETERINARIOS", "SEG_ROLES", "SEG_PERFILES", "SEG_MODULOS"],
         "GESTION_CLINICA": ["CLI_PROPIETARIOS", "CLI_MASCOTAS", "CLI_CITAS", "CLI_HISTORIAL"],
+        "ANALITICA": ["ANA_DASHBOARD"],
     }
     assert cuerpo["permisos"]["CLI_HISTORIAL"] == ["LEER"]
+    assert cuerpo["permisos"]["ANA_DASHBOARD"] == ["ACTUALIZAR", "LEER"]
     assert rc.cliente.exists(rc.clave_sesion(cuerpo["access_token"])) == 1
     assert rc.cliente.ttl(rc.clave_sesion(cuerpo["access_token"])) > 0
 
 
 def test_login_veterinario_no_ve_seguridad(client):
     cuerpo = login(client, VET).json()
-    assert [c["codigo"] for c in cuerpo["menu"]] == ["GESTION_CLINICA"]
+    assert [c["codigo"] for c in cuerpo["menu"]] == ["GESTION_CLINICA", "ANALITICA"]
     assert "SEG_VETERINARIOS" not in cuerpo["permisos"]
 
 

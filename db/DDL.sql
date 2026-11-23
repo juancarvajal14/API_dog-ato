@@ -25,9 +25,15 @@
 \set ON_ERROR_STOP on
 \encoding UTF8
 
-DROP DATABASE IF EXISTS dogato WITH (FORCE);
-CREATE DATABASE dogato WITH ENCODING 'UTF8' TEMPLATE template0;
-\connect dogato
+-- BD de pruebas: psql -U postgres -v bd=dogato_test -f DDL.sql
+\if :{?bd}
+\else
+  \set bd dogato
+\endif
+
+DROP DATABASE IF EXISTS :"bd" WITH (FORCE);
+CREATE DATABASE :"bd" WITH ENCODING 'UTF8' TEMPLATE template0;
+\connect :bd
 -- \connect abre una conexión NUEVA: hay que fijar UTF8 otra vez (en Windows el cliente arranca en WIN1252 y dañaría las tildes)
 \encoding UTF8
 
@@ -465,7 +471,8 @@ INSERT INTO permiso (nombre, descripcion) VALUES
 -- Menú: carpetas
 INSERT INTO modulo (codigo, nombre, descripcion, icono, orden) VALUES
     ('SEGURIDAD',      'Seguridad',       'Administración de acceso',       'shield',  1),
-    ('GESTION_CLINICA','Gestión clínica', 'Operación de la veterinaria',    'heart-pulse', 2);
+    ('GESTION_CLINICA','Gestión clínica', 'Operación de la veterinaria',    'heart-pulse', 2),
+    ('ANALITICA',      'Analítica',       'Indicadores de gestión (KPIs)',  'chart-pie',   3);
 
 -- Menú: opciones
 INSERT INTO modulo (id_modulo_padre, codigo, nombre, ruta, icono, orden)
@@ -478,11 +485,13 @@ FROM (VALUES
     ('GESTION_CLINICA', 'CLI_PROPIETARIOS', 'Propietarios',        '/clinica/propietarios',   'users',       1),
     ('GESTION_CLINICA', 'CLI_MASCOTAS',     'Mascotas',            '/clinica/mascotas',       'paw-print',   2),
     ('GESTION_CLINICA', 'CLI_CITAS',        'Citas',               '/clinica/citas',          'calendar-clock', 3),
-    ('GESTION_CLINICA', 'CLI_HISTORIAL',    'Historial clínico',   '/clinica/historial',      'clipboard-list', 4)
+    ('GESTION_CLINICA', 'CLI_HISTORIAL',    'Historial clínico',   '/clinica/historial',      'clipboard-list', 4),
+    ('ANALITICA',       'ANA_DASHBOARD',    'Dashboard de KPIs',   '/analitica/dashboard',    'layout-dashboard', 1)
 ) AS v(padre, codigo, nombre, ruta, icono, orden)
 JOIN modulo p ON p.codigo = v.padre;
 
 -- Matriz de permisos. Historial clínico: solo LEER (se escribe al completar una cita).
+-- Dashboard: LEER muestra los KPIs del rol; ACTUALIZAR permite recalcularlos (ETL) desde la plataforma.
 INSERT INTO perfil_modulo_permiso (id_perfil, id_modulo, id_permiso)
 SELECT p.id_perfil, m.id_modulo, pe.id_permiso
 FROM (VALUES
@@ -494,10 +503,12 @@ FROM (VALUES
     ('Administrador del sistema', 'CLI_MASCOTAS',     ARRAY['CREAR','LEER','ACTUALIZAR']),
     ('Administrador del sistema', 'CLI_CITAS',        ARRAY['CREAR','LEER','ACTUALIZAR']),
     ('Administrador del sistema', 'CLI_HISTORIAL',    ARRAY['LEER']),
+    ('Administrador del sistema', 'ANA_DASHBOARD',    ARRAY['LEER','ACTUALIZAR']),
     ('Médico veterinario',        'CLI_PROPIETARIOS', ARRAY['CREAR','LEER','ACTUALIZAR']),
     ('Médico veterinario',        'CLI_MASCOTAS',     ARRAY['CREAR','LEER','ACTUALIZAR']),
     ('Médico veterinario',        'CLI_CITAS',        ARRAY['CREAR','LEER','ACTUALIZAR']),
-    ('Médico veterinario',        'CLI_HISTORIAL',    ARRAY['LEER'])
+    ('Médico veterinario',        'CLI_HISTORIAL',    ARRAY['LEER']),
+    ('Médico veterinario',        'ANA_DASHBOARD',    ARRAY['LEER'])
 ) AS v(perfil, modulo, permisos)
 JOIN perfil p ON p.nombre = v.perfil
 JOIN modulo m ON m.codigo = v.modulo

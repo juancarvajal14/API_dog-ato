@@ -10,6 +10,7 @@ from core.errors import ErrorNegocio
 from core.redis_client import cliente
 from core.security import HASH_RELLENO, generar_token, verificar_contrasena
 from repositories import auth_repository as repo
+from services import bitacora_service as bitacora
 
 CREDENCIALES_INVALIDAS = "Correo o contraseña incorrectos"
 SIN_SESIONES = "El servicio de sesiones no está disponible. Intenta más tarde"
@@ -82,6 +83,7 @@ def _verificar_bloqueo(email: str) -> None:
     except redis.RedisError:
         return
     if espera:
+        bitacora.registrar_evento(bitacora.LOGIN_BLOQUEADO, email)
         raise ErrorNegocio(
             429,
             f"Demasiados intentos fallidos. Intenta de nuevo en {-(-espera // 60)} minuto(s)",
@@ -89,13 +91,17 @@ def _verificar_bloqueo(email: str) -> None:
         )
 
 
-def _registrar_fallo(email: str) -> None:
+def _registrar_fallo(email: str, id_usuario: int | None) -> None:
+    bitacora.registrar_evento(bitacora.LOGIN_FALLIDO, email, id_usuario, motivo="credenciales")
     try:
         clave = rc.clave_intentos(email)
-        if cliente.incr(clave) == 1:
+        intentos = cliente.incr(clave)
+        if intentos == 1:
             cliente.expire(clave, settings.bloqueo_login_ttl)
     except redis.RedisError:
-        pass
+        return
+    if intentos == settings.max_intentos_login:
+        bitacora.registrar_evento(bitacora.BLOQUEO, email, id_usuario)
 
 
 def _crear_sesion(datos: dict) -> str:
@@ -106,6 +112,7 @@ def _crear_sesion(datos: dict) -> str:
         pipe.set(rc.clave_sesion(token), json.dumps(datos), ex=settings.sesion_ttl)
         pipe.sadd(rc.clave_sesiones_usuario(id_usuario), token)
         pipe.expire(rc.clave_sesiones_usuario(id_usuario), settings.sesion_ttl)
+        bitacora.agregar_actividad(pipe, id_usuario)
         pipe.execute()
     except redis.RedisError:
         raise ErrorNegocio(503, SIN_SESIONES)
@@ -148,14 +155,15 @@ def iniciar_sesion(db: Session, email: str, contrasena: str) -> dict:
         usuario = repo.buscar_usuario_por_email(db, email)
     if usuario is None:
         verificar_contrasena(contrasena, HASH_RELLENO)
-        _registrar_fallo(email)
+        _registrar_fallo(email, None)
         raise ErrorNegocio(401, CREDENCIALES_INVALIDAS)
 
     if not verificar_contrasena(contrasena, usuario["contrasena_hash"]):
-        _registrar_fallo(email)
+        _registrar_fallo(email, usuario["id_usuario"])
         raise ErrorNegocio(401, CREDENCIALES_INVALIDAS)
 
     if not usuario["activo"]:
+        bitacora.registrar_evento(bitacora.LOGIN_FALLIDO, email, usuario["id_usuario"], motivo="inactivo")
         raise ErrorNegocio(403, "Esta cuenta está inactiva. Contacta a un administrador")
 
     _guardar_credenciales(usuario)
@@ -167,6 +175,7 @@ def iniciar_sesion(db: Session, email: str, contrasena: str) -> dict:
         cliente.delete(rc.clave_intentos(email))
     except redis.RedisError:
         pass
+    bitacora.registrar_evento(bitacora.LOGIN_OK, email, usuario["id_usuario"], origen=origen)
 
     return {
         **datos,
@@ -178,18 +187,25 @@ def iniciar_sesion(db: Session, email: str, contrasena: str) -> dict:
 
 
 def obtener_sesion(token: str) -> dict | None:
-    """Lee la sesión y renueva su vencimiento (sesión deslizante). None si no existe o venció."""
+    """Lee la sesión y renueva su vencimiento y el de usuario_sesiones:{id}. None si no existe o venció."""
     try:
         crudo = cliente.get(rc.clave_sesion(token))
         if crudo is None:
             return None
-        cliente.expire(rc.clave_sesion(token), settings.sesion_ttl)
+        sesion = json.loads(crudo)
+        id_usuario = sesion["usuario"]["id_usuario"]
+        pipe = cliente.pipeline()
+        pipe.expire(rc.clave_sesion(token), settings.sesion_ttl)
+        pipe.sadd(rc.clave_sesiones_usuario(id_usuario), token)
+        pipe.expire(rc.clave_sesiones_usuario(id_usuario), settings.sesion_ttl)
+        bitacora.agregar_actividad(pipe, id_usuario)
+        pipe.execute()
     except redis.RedisError:
         raise ErrorNegocio(503, SIN_SESIONES)
-    return json.loads(crudo)
+    return sesion
 
 
-def cerrar_sesion(token: str, id_usuario: int) -> None:
+def cerrar_sesion(token: str, id_usuario: int, email: str | None = None) -> None:
     try:
         pipe = cliente.pipeline()
         pipe.delete(rc.clave_sesion(token))
@@ -197,6 +213,7 @@ def cerrar_sesion(token: str, id_usuario: int) -> None:
         pipe.execute()
     except redis.RedisError:
         raise ErrorNegocio(503, SIN_SESIONES)
+    bitacora.registrar_evento(bitacora.LOGOUT, email or "", id_usuario)
 
 
 def invalidar_usuario(id_usuario: int, email: str | None = None) -> None:
@@ -252,5 +269,9 @@ def invalidar_todas(conservar_token: str | None = None) -> None:
         for clave in cliente.scan_iter(f"{rc.PREFIJO}sesion:*"):
             if clave != rc.clave_sesion(conservar_token or ""):
                 cliente.delete(clave)
+        for clave in cliente.scan_iter(rc.clave_sesiones_usuario("*")):
+            tokens = [t for t in cliente.smembers(clave) if t != conservar_token]
+            if tokens:
+                cliente.srem(clave, *tokens)
     except redis.RedisError:
         pass

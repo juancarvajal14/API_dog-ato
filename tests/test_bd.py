@@ -66,8 +66,8 @@ def test_catalogos_y_seed(conn):
     assert uno(conn, "SELECT count(*) FROM tipo_documento") == 4
     assert [r[0] for r in conn.execute(text("SELECT nombre FROM estado_cita ORDER BY id_estado_cita"))] == ["pendiente", "completada", "cancelada"]
     assert [r[0] for r in conn.execute(text("SELECT nombre FROM permiso ORDER BY id_permiso"))] == ["CREAR", "LEER", "ACTUALIZAR", "ELIMINAR"]
-    assert uno(conn, "SELECT count(*) FROM modulo WHERE ruta IS NULL") == 2  # carpetas
-    assert uno(conn, "SELECT count(*) FROM modulo WHERE ruta IS NOT NULL") == 8  # opciones
+    assert uno(conn, "SELECT count(*) FROM modulo WHERE ruta IS NULL") == 3  # carpetas
+    assert uno(conn, "SELECT count(*) FROM modulo WHERE ruta IS NOT NULL") == 9  # opciones
 
 
 def test_contrasenas_con_hash_bcrypt(conn):
@@ -78,7 +78,7 @@ def test_contrasenas_con_hash_bcrypt(conn):
 
 def test_menu_y_permisos_del_administrador(conn):
     filas = conn.execute(text("SELECT codigo, permisos FROM fn_menu_usuario(:u)"), {"u": id_admin(conn)}).all()
-    assert len(filas) == 10
+    assert len(filas) == 12
     permisos = {codigo: set(p) for codigo, p in filas}
     assert permisos["CLI_HISTORIAL"] == {"LEER"}
     assert permisos["SEG_MODULOS"] == {"CREAR", "LEER", "ACTUALIZAR"}

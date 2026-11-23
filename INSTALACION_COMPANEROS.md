@@ -1,8 +1,11 @@
 # DOG-ATO · Guía de instalación paso a paso (réplica completa del proyecto)
 
 Con esta guía cada integrante deja en **su propio computador** una réplica 100 % funcional de DOG-ATO. Lo único que cambia entre
-integrantes son **sus propias claves** de PostgreSQL y de Redis; todo lo demás (base de datos, código, datos de prueba) es idéntico.
+integrantes son **sus propias claves** de PostgreSQL, Redis y MongoDB; todo lo demás (base de datos, código, datos de prueba) es idéntico.
 
+> **¿Ya tenías el proyecto de la primera entrega funcionando?** No empieces de cero: sigue
+> [`ACTUALIZACION_COMPANEROS.md`](ACTUALIZACION_COMPANEROS.md), que revisa lo que ya tienes y agrega solo lo que falta (MongoDB, KPIs y dashboard).
+>
 > **¿Prefieres que lo haga una IA?** Salta a la [sección 12](#12-instrucciones-para-un-asistente-de-ia): tiene un prompt listo y un
 > protocolo para que cualquier asistente (ChatGPT, Claude, Gemini, Copilot…) te guíe o ejecute los pasos contigo.
 
@@ -12,13 +15,15 @@ integrantes son **sus propias claves** de PostgreSQL y de Redis; todo lo demás 
 
 ```
 Navegador ──► Frontend (React, puerto 5173) ──► API (FastAPI, puerto 8000) ──┬──► PostgreSQL (puerto 5432)  base "dogato"
-                                                                              └──► Redis (puerto 6379)  en WSL/Ubuntu
+                                                                              ├──► Redis (puerto 6379)  en WSL/Ubuntu
+                                                                              └──► MongoDB (puerto 27017)  en WSL/Ubuntu
 ```
 
 | Pieza | Para qué sirve | Dónde vive |
 |---|---|---|
 | **PostgreSQL** | Guarda TODO: datos de la clínica **y** el menú, roles, perfiles y permisos | Instalado en Windows |
-| **Redis** | Solo para el login: guarda la sesión, cuenta intentos fallidos y cachea credenciales | Dentro de **Ubuntu (WSL)** |
+| **Redis** | El login (sesión, intentos fallidos, caché de credenciales) y la bitácora de accesos que usan los KPIs | Dentro de **Ubuntu (WSL)** |
+| **MongoDB** | Los datos de análisis: catálogo de KPIs, resultados del ETL y bitácora copiada. El dashboard lee de aquí | Dentro de **Ubuntu (WSL)** |
 | **API** (`API_dog-ato`) | Lógica del sistema; habla con Postgres y Redis | Carpeta de tu PC |
 | **Frontend** (`APP_dog-ato`) | La pantalla que ves en el navegador | Carpeta de tu PC |
 
@@ -28,11 +33,12 @@ C:\Users\TU_USUARIO\Desktop\API_dog-ato
 C:\Users\TU_USUARIO\Desktop\APP_dog-ato
 ```
 
-### Las únicas 4 claves que cambian en cada PC
+### Las únicas claves que cambian en cada PC
 | Clave | Quién la define | Dónde se escribe |
 |---|---|---|
 | Contraseña de **PostgreSQL** (usuario `postgres`) | La pusiste al instalar Postgres | `API_dog-ato\.env` → `DATABASE_URL` |
 | Contraseña de **Redis** (usuario `dogato_api`) | La inventas tú en el paso 6 | `redis.conf` (en Ubuntu) **y** `API_dog-ato\.env` → `REDIS_PASSWORD` |
+| Contraseñas de **MongoDB** (usuarios `admin` y `dogato_api`) | Las inventas tú en el paso 6b | La de `dogato_api` va en `API_dog-ato\.env` → `MONGO_URL` |
 | Contraseña de **Ubuntu** (usuario de Linux) | La creas al abrir Ubuntu por 1.ª vez | Solo la pide `sudo` |
 
 > ⚠️ **Nunca** subas a GitHub el archivo `.env` ni compartas tus claves por chat. El proyecto ya tiene `.env` en `.gitignore`.
@@ -207,7 +213,43 @@ Test-NetConnection localhost -Port 6379
 Debe mostrar `TcpTestSucceeded : True`.
 
 > 🔁 **Cada vez que enciendas el PC**, Redis no arranca solo: abre Ubuntu y ejecuta `sudo service redis-server start`
-> (o `wsl -d Ubuntu -u root service redis-server start` desde PowerShell).
+> (o `wsl -d Ubuntu -u root service redis-server start` desde PowerShell). Más fácil: el script de la sección 10 lo hace por ti.
+
+---
+
+## 6b. Instalar y configurar MongoDB (Ubuntu)
+
+El paso a paso completo, con la explicación de cada comando, está en [`docs/MONGO_WSL.md`](docs/MONGO_WSL.md). Resumen:
+
+6b.1 **Instalar** MongoDB 9.0 **(Ubuntu)**. Si tu Ubuntu es 24.04 cambia `$(lsb_release -cs)` por `noble`; si es 22.04, por `jammy`:
+```bash
+FP=B3B42B6C39E5CDDEC0A27E3CF366D55B602E502D
+curl -fsSL "https://keyserver.ubuntu.com/pks/lookup?op=get&search=0x$FP" | sudo gpg --dearmor -o /usr/share/keyrings/mongodb-server-9.0.gpg
+echo "deb [ arch=amd64,arm64 signed-by=/usr/share/keyrings/mongodb-server-9.0.gpg ] https://repo.mongodb.org/apt/ubuntu $(lsb_release -cs)/mongodb-org/9.0 multiverse" | sudo tee /etc/apt/sources.list.d/mongodb-org-9.0.list
+sudo apt update
+sudo apt install -y mongodb-org
+sudo systemctl enable --now mongod
+```
+Si `systemctl` responde `System has not been booted with systemd`, sigue la nota de systemd en `docs/MONGO_WSL.md`.
+
+6b.2 **Crear los usuarios**. Abre `mongosh` y ejecuta (cambia las dos claves por las tuyas; sin espacios):
+```js
+use admin
+db.createUser({ user: "admin", pwd: "TU_CLAVE_ADMIN_MONGO", roles: ["root"] })
+use dogato_analitica
+db.createUser({ user: "dogato_api", pwd: "TU_CLAVE_MONGO",
+  roles: [{ role: "readWrite", db: "dogato_analitica" }, { role: "dbAdmin", db: "dogato_analitica" },
+          { role: "readWrite", db: "dogato_analitica_test" }, { role: "dbAdmin", db: "dogato_analitica_test" }] })
+exit
+```
+
+6b.3 **Activar la autenticación (Ubuntu)**:
+```bash
+printf '\nsecurity:\n  authorization: enabled\n' | sudo tee -a /etc/mongod.conf
+sudo systemctl restart mongod
+mongosh --quiet --eval 'db.getSiblingDB("dogato_analitica").getCollectionNames()'
+```
+El último comando debe fallar con `requires authentication`: significa que MongoDB ya exige usuario y contraseña.
 
 ---
 
@@ -249,6 +291,7 @@ REDIS_HOST=localhost
 REDIS_PORT=6379
 REDIS_USER=dogato_api
 REDIS_PASSWORD=TU_CLAVE_REDIS
+MONGO_URL=mongodb://dogato_api:TU_CLAVE_MONGO@localhost:27017/dogato_analitica?authSource=dogato_analitica
 ```
 
 | Variable | Qué poner | Ejemplo |
@@ -257,6 +300,7 @@ REDIS_PASSWORD=TU_CLAVE_REDIS
 | `REDIS_HOST` / `REDIS_PORT` | Déjalos como están | `localhost` / `6379` |
 | `REDIS_USER` | Déjalo como está (el usuario que creaste en 6.3) | `dogato_api` |
 | `REDIS_PASSWORD` | **La misma** contraseña que pusiste en `redis.conf` (6.3) | `MiRedis_2026_Seguro` |
+| `MONGO_URL` | Cambia solo `TU_CLAVE_MONGO` por la clave de `dogato_api` en MongoDB (6b.2). No cambies el nombre de la base | `mongodb://dogato_api:MiMongo_2026@localhost:27017/dogato_analitica?authSource=dogato_analitica` |
 
 > ⚠️ **Si tu contraseña de Postgres tiene símbolos** (`@ : / # ? % & espacio`), debes "codificarla" en la URL o la conexión fallará.
 > Ejecuta esto, pega tu contraseña real y usa el resultado en `DATABASE_URL`:
@@ -271,7 +315,7 @@ REDIS_PASSWORD=TU_CLAVE_REDIS
 Guarda y cierra el Bloc de notas.
 
 ### 7.5 Arrancar la API
-Asegúrate de que **Redis está encendido** (6.4) y luego:
+Asegúrate de que **Redis y MongoDB están encendidos** (6.4 y 6b) y luego:
 ```powershell
 .\venv\Scripts\python -m uvicorn main:app --reload
 ```
@@ -280,14 +324,24 @@ Resultado esperado: `Uvicorn running on http://127.0.0.1:8000` y `Application st
 ### 7.6 Verificar la API
 En el navegador abre **http://localhost:8000/health**. Debe mostrar:
 ```json
-{"status":"ok","postgres":"ok","redis":"ok"}
+{"status":"ok","postgres":"ok","redis":"ok","mongo":"ok"}
 ```
 | Si dice… | Significa | Qué hacer |
 |---|---|---|
 | `"redis":"caido"` | La API no llega a Redis | Enciende Redis (6.4) y revisa `REDIS_PASSWORD` en `.env` |
+| `"mongo":"caido"` | La API no llega a MongoDB | `sudo systemctl start mongod` (Ubuntu) y revisa la clave en `MONGO_URL` |
 | Error 500 / no carga | No conecta a Postgres | Revisa `DATABASE_URL` (clave, puerto, codificación de símbolos) y que Postgres esté encendido |
 
 También puedes abrir **http://localhost:8000/docs** (documentación interactiva de todos los endpoints).
+
+### 7.7 Preparar MongoDB y calcular los KPIs
+Con la API detenida o en otra ventana de PowerShell, en la carpeta del API:
+```powershell
+.\venv\Scripts\python -m etl.inicializar      # colecciones, validaciones, índices y catálogo de 19 KPIs
+.\venv\Scripts\python -m db.historico_demo    # seis meses de operación de demostración (una sola vez)
+.\venv\Scripts\python -m etl.run              # calcula los KPIs y los guarda en MongoDB
+```
+Esperado: `Ejecución ...: ok · 19 KPIs · ... resultados`. Sin `historico_demo` el dashboard funciona, pero casi sin historia.
 
 ---
 
@@ -312,11 +366,14 @@ npm run dev
 ## 9. Prueba final: confirmar que todo funciona
 
 9.1 Abre **http://localhost:5173** e inicia sesión con `admin@veterinaria.com` / `Admin12345*`.
-Deberías ver el menú **Seguridad** (Veterinarios, Roles, Perfiles, Módulos y permisos) y **Gestión clínica** (Propietarios, Mascotas, Citas, Historial clínico). En la parte inferior izquierda aparece "Credenciales validadas desde PostgreSQL".
+Deberías ver el menú **Seguridad** (Veterinarios, Roles, Perfiles, Módulos y permisos), **Gestión clínica** (Propietarios, Mascotas, Citas, Historial clínico) y **Analítica** (Dashboard de KPIs). En la parte inferior izquierda aparece "Credenciales validadas desde PostgreSQL".
 
 9.2 Cierra sesión y entra de nuevo: ahora debe decir **"…desde Redis"** (la credencial salió de la caché de Redis).
 
-9.3 Entra como `andres.gomez@dogato.com` / `Vet12345*`: solo ves **Gestión clínica** (los permisos vienen de la base de datos).
+9.3 Entra como `andres.gomez@dogato.com` / `Vet12345*`: ves **Gestión clínica** y **Analítica**, pero no Seguridad (los permisos vienen de la base de datos).
+
+9.3b Abre **Dashboard de KPIs**: el administrador ve los 11 KPIs de la clínica, con un filtro por veterinario y el botón «Actualizar KPIs»;
+el veterinario ve solo sus 8 KPIs. En una pantalla angosta (o achicando la ventana) el menú lateral se convierte en un botón ☰.
 
 9.4 Mira la sesión dentro de Redis. **(Ubuntu)**:
 ```bash
@@ -325,22 +382,43 @@ KEYS dogato:*
 ```
 (un comando por línea). Verás llaves como `dogato:sesion:...` y `dogato:cred:...`. Al cerrar sesión en la interfaz, la `sesion` desaparece.
 
-9.5 *(Opcional)* Ejecuta las 48 pruebas automáticas (cada una limpia lo que crea):
+9.5 *(Opcional)* Ejecuta las 70 pruebas automáticas sobre una base de pruebas aparte, para no tocar tus datos:
 ```powershell
 cd $HOME\Desktop\API_dog-ato
+& "C:\Program Files\PostgreSQL\18\bin\psql.exe" -U postgres -v bd=dogato_test -f db\DDL.sql
+$env:DATABASE_URL = "postgresql+psycopg://postgres:TU_CLAVE_POSTGRES@localhost:5432/dogato_test"
 .\venv\Scripts\python -m pytest tests -q
+Remove-Item Env:DATABASE_URL
 ```
-Esperado: `48 passed`. Requieren Postgres con la base demo y Redis encendidos.
+Esperado: `70 passed`. Requieren Postgres, Redis y MongoDB encendidos. En MongoDB usan la base `dogato_analitica_test`.
 
-✅ Si 9.1–9.4 funcionan, tu réplica está lista. Para la demostración de la rúbrica sigue `docs\DEMO_RUBRICA.md`.
+9.6 *(Opcional)* Prueba de punta a punta con todo encendido (API y frontend incluidos). Crea un veterinario, mascotas y citas de prueba,
+revisa los KPIs y el dashboard, y al final borra lo que creó:
+```powershell
+.\venv\Scripts\python -m scripts.e2e_flujo
+```
+Esperado: `Sin fallos`.
+
+✅ Si 9.1–9.4 funcionan, tu réplica está lista. Para la demostración de la rúbrica sigue `docs\DEMO_RUBRICA.md`; para MongoDB,
+`docs/COMANDOS_MONGO_DOGATO.md`.
 
 ---
 
 ## 10. Rutina diaria (cada vez que vayas a trabajar)
 
+Un solo comando, en PowerShell desde la carpeta del API: mantiene WSL encendido, arranca Redis y MongoDB, revisa PostgreSQL y abre
+el API y el frontend en ventanas minimizadas.
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\iniciar_servicios.ps1
+```
+Busca solo tu distribución Ubuntu; si tienes varias, indícala con `-Distro Ubuntu-24.04` (el nombre que muestra `wsl -l -v`).
+Con `-SoloServicios` enciende Redis y MongoDB sin abrir el API ni el frontend.
+
+A mano, si lo prefieres:
+
 | Orden | Dónde | Comando |
 |---|---|---|
-| 1 | Ubuntu | `sudo service redis-server start` |
+| 1 | Ubuntu | `sudo service redis-server start` y `sudo systemctl start mongod` |
 | 2 | PowerShell (carpeta API) | `.\venv\Scripts\python -m uvicorn main:app --reload` |
 | 3 | PowerShell (carpeta frontend) | `npm run dev` |
 | 4 | Navegador | http://localhost:5173 |
@@ -368,6 +446,12 @@ ejecutar el paso 3.2 (recrea la base) y reinicia la API.
 | `ModuleNotFoundError` al arrancar la API | No instalaste las librerías o no existe `venv` | Repite 7.3 |
 | `npm` no se reconoce | Node.js no instalado | Instálalo (1.3) y abre una PowerShell nueva |
 | Windows no llega a Redis (`TcpTestSucceeded : False`) | Redis apagado o WSL1 | `wsl -l -v` debe mostrar VERSION 2; enciende Redis |
+| `/health` con `"mongo":"caido"` o el dashboard dice «La analítica no está disponible» | MongoDB apagado o clave errada en `MONGO_URL` | `sudo systemctl start mongod`; revisa la clave de `dogato_api` (6b.2) |
+| `Authentication failed` al ejecutar `etl.inicializar` o `etl.run` | Usuario o clave de MongoDB distintos a los de `MONGO_URL` | Alinea `MONGO_URL` con el usuario creado en 6b.2 |
+| `historico_demo` dice "ya estaba cargado" | Ya se ejecutó sobre esa base | Es normal; para repetirlo hay que recrear la base (paso 3) |
+| El dashboard aparece vacío o "Sin cálculos" | No se ha ejecutado el ETL | `.\venv\Scripts\python -m etl.run` o el botón «Actualizar KPIs» |
+| Las pruebas de ETL fallan con `not authorized on dogato_analitica_test` | Al usuario de MongoDB le falta la base de pruebas | Ejecuta el `grantRolesToUser` de `docs/MONGO_WSL.md` |
+| El menú no muestra Analítica | La base se creó con un `DDL.sql` anterior | Vuelve a ejecutar el paso 3 con el `DDL.sql` actual y reinicia sesión |
 
 ---
 
@@ -382,8 +466,8 @@ Eres un asistente técnico. Ayúdame a instalar en mi PC (Windows 10/11) una ré
 EXACTAMENTE el archivo INSTALACION_COMPANEROS.md (adjunto). Reglas:
 1. Avanza paso a paso, en el orden del archivo, y confirma el resultado esperado de cada paso antes de continuar.
 2. NO inventes comandos, rutas ni versiones: usa los del archivo. Si algo falla, usa la tabla de "Problemas frecuentes" y pide el mensaje exacto.
-3. Pídeme (no adivines) estos datos: mi contraseña de PostgreSQL, la versión de PostgreSQL instalada, la contraseña de Redis que quiero usar
-   y la carpeta donde clonar. No me las pidas por repetido ni las escribas en archivos que se suban a git.
+3. Pídeme (no adivines) estos datos: mi contraseña de PostgreSQL, la versión de PostgreSQL instalada, las contraseñas de Redis y de MongoDB
+   que quiero usar y la carpeta donde clonar. No me las pidas por repetido ni las escribas en archivos que se suban a git.
 4. NUNCA hagas commit del archivo .env ni de .env.local. NUNCA hagas push. Solo trabajas en mi máquina.
 5. Aviso importante: db/DDL.sql BORRA y recrea la base "dogato"; pídeme confirmación antes de ejecutarlo.
 6. Al terminar ejecuta la lista de verificación de la sección 12.3 y dame un resumen: qué quedó OK y qué no.
@@ -392,10 +476,13 @@ EXACTAMENTE el archivo INSTALACION_COMPANEROS.md (adjunto). Reglas:
 ### 12.2 Contexto técnico (para el modelo)
 - **Repositorios** (rama `main`): `https://github.com/juancarvajal14/API_dog-ato.git` y `https://github.com/juancarvajal14/APP_dog-ato.git`.
   Deben quedar como carpetas hermanas. Contexto ampliado del proyecto: `API_dog-ato/CONTEXT.md`.
-- **Stack:** PostgreSQL ≥ 13 (Windows) · Redis nativo en Ubuntu/WSL2 (sin Docker) · API Python (FastAPI + SQLAlchemy + psycopg 3 + redis + bcrypt) · Frontend React 19 + Vite.
-- **Puertos:** Postgres 5432 · Redis 6379 · API 8000 · Frontend 5173 (el CORS del API solo permite `http://localhost:5173` por defecto).
+- **Stack:** PostgreSQL ≥ 13 (Windows) · Redis y MongoDB 9.0 nativos en Ubuntu/WSL2 (sin Docker) · API Python (FastAPI + SQLAlchemy + psycopg 3 + redis + pymongo + bcrypt) · Frontend React 19 + Vite.
+- **Puertos:** Postgres 5432 · Redis 6379 · MongoDB 27017 · API 8000 · Frontend 5173 (el CORS del API solo permite `http://localhost:5173` por defecto).
+- **MongoDB:** autorización habilitada; usuario `admin` (root) y usuario `dogato_api` con `readWrite` y `dbAdmin` sobre `dogato_analitica` y `dogato_analitica_test`.
+  Tras crear `.env`: `python -m etl.inicializar`, `python -m db.historico_demo` (una vez) y `python -m etl.run`. Detalle en `docs/MONGO_WSL.md`.
 - **Archivos que el usuario debe crear (NUNCA van a git):**
-  - `API_dog-ato/.env` (copiar de `.env.example`) con exactamente estas variables activas: `DATABASE_URL`, `REDIS_HOST`, `REDIS_PORT`, `REDIS_USER`, `REDIS_PASSWORD`.
+  - `API_dog-ato/.env` (copiar de `.env.example`) con exactamente estas variables activas: `DATABASE_URL`, `REDIS_HOST`, `REDIS_PORT`, `REDIS_USER`, `REDIS_PASSWORD`, `MONGO_URL`
+    (formato `mongodb://dogato_api:<clave>@localhost:27017/dogato_analitica?authSource=dogato_analitica`; las pruebas exigen que contenga `/dogato_analitica?`).
     Formato de `DATABASE_URL`: `postgresql+psycopg://postgres:<clave URL-codificada>@localhost:5432/dogato`. Codificar la clave con
     `urllib.parse.quote(clave, safe='')` si tiene símbolos.
   - `APP_dog-ato/.env.local` (copiar de `.env.example`): `VITE_API_URL=http://localhost:8000`.
@@ -409,14 +496,16 @@ EXACTAMENTE el archivo INSTALACION_COMPANEROS.md (adjunto). Reglas:
 ### 12.3 Lista de verificación (criterios de aceptación)
 Ejecutar y comprobar, en este orden:
 1. `psql -U postgres -d dogato -tA -c "select count(*) from usuario"` → `4`.
-2. `psql -U postgres -d dogato -tA -c "select count(*) from fn_menu_usuario((select id_usuario from usuario where email='admin@veterinaria.com'))"` → `10`.
+2. `psql -U postgres -d dogato -tA -c "select count(*) from fn_menu_usuario((select id_usuario from usuario where email='admin@veterinaria.com'))"` → `12`.
 3. En Ubuntu: `redis-cli ping` → `NOAUTH Authentication required.` y `redis-cli --user dogato_api --pass <clave> --no-auth-warning ping` → `PONG`.
-4. PowerShell: `Test-NetConnection localhost -Port 6379` → `TcpTestSucceeded : True`.
-5. `GET http://localhost:8000/health` → `{"status":"ok","postgres":"ok","redis":"ok"}`.
-6. `POST http://localhost:8000/auth/login` con `{"email":"admin@veterinaria.com","password":"Admin12345*"}` → HTTP 200 con `access_token`, `menu` (2 carpetas) y `origen_credenciales: "postgres"`; repetirlo → `"redis"`.
-7. `GET http://localhost:5173` → 200 y el login funciona en el navegador.
-8. (Opcional) `.\venv\Scripts\python -m pytest tests -q` → `48 passed`.
-9. `git status` en ambos repos no debe mostrar `.env` ni `.env.local` (están ignorados).
+4. PowerShell: `Test-NetConnection localhost -Port 6379` y `-Port 27017` → `TcpTestSucceeded : True` en ambos.
+5. En Ubuntu: `mongosh --quiet --eval 'db.getSiblingDB("dogato_analitica").getCollectionNames()'` → error `requires authentication`.
+6. `GET http://localhost:8000/health` → `{"status":"ok","postgres":"ok","redis":"ok","mongo":"ok"}`.
+7. `POST http://localhost:8000/auth/login` con `{"email":"admin@veterinaria.com","password":"Admin12345*"}` → HTTP 200 con `access_token`, `menu` (3 carpetas: SEGURIDAD, GESTION_CLINICA, ANALITICA) y `origen_credenciales: "postgres"`; repetirlo → `"redis"`.
+8. `.\venv\Scripts\python -m etl.run` → `ok · 19 KPIs`; `GET /dashboard/resumen` con el token del administrador → 200 y 11 KPIs.
+9. `GET http://localhost:5173` → 200 y el login funciona en el navegador.
+10. (Opcional) pruebas sobre `dogato_test` como en 9.5 → `70 passed`; `python -m scripts.e2e_flujo` → `Sin fallos`.
+11. `git status` en ambos repos no debe mostrar `.env` ni `.env.local` (están ignorados).
 
 ### 12.4 Cuándo detenerse y preguntar
 - Falta o es ambigua una contraseña, la versión de Postgres o la carpeta de instalación.

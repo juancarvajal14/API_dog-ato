@@ -9,6 +9,9 @@ class Settings(BaseSettings):
     redis_user: str = "dogato_api"
     redis_password: str
     redis_ssl: bool = False  # True para Redis administrado con TLS (p. ej. Upstash)
+    redis_prefijo: str = "dogato:"
+
+    mongo_url: str = "mongodb://localhost:27017/dogato_analitica"
 
     # "produccion" desactiva la documentación interactiva (/docs, /redoc)
     entorno: str = "desarrollo"
@@ -18,6 +21,9 @@ class Settings(BaseSettings):
     credenciales_ttl: int = 10 * 60
     max_intentos_login: int = 5
     bloqueo_login_ttl: int = 15 * 60
+
+    bitacora_login_max: int = 100_000
+    actividad_ttl: int = 40 * 24 * 3600
 
     cors_origins: list[str] = ["http://localhost:5173", "http://127.0.0.1:5173"]
 

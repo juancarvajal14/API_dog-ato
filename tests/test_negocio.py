@@ -36,7 +36,7 @@ def limpiar_datos_prueba():
         c.execute(text("DELETE FROM usuario_perfil WHERE id_usuario IN (SELECT id_usuario FROM usuario WHERE documento LIKE 'T9%')"))
         c.execute(text("DELETE FROM veterinario WHERE id_usuario IN (SELECT id_usuario FROM usuario WHERE documento LIKE 'T9%')"))
         c.execute(text("DELETE FROM usuario WHERE documento LIKE 'T9%'"))
-    for patron in ("dogato:intentos:*", "dogato:cred:*"):
+    for patron in (f"{rc.PREFIJO}intentos:*", f"{rc.PREFIJO}cred:*"):
         for k in rc.cliente.scan_iter(patron):
             rc.cliente.delete(k)
 
