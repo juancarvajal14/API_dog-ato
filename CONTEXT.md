@@ -18,7 +18,7 @@ Además, la rúbrica del primer parcial (sección *Fortalecimiento Bases de Dato
 |---|---|---|
 | BD | PostgreSQL 18 (local, probado en 17 y 18; mínimo 13) | `db/DDL.sql` |
 | Caché de login | Redis nativo en WSL2 (Ubuntu), sin Docker (guía: `docs/REDIS_WSL.md`) | solo para login |
-| Analítica | MongoDB 9.0 en WSL2 (Ubuntu), BD `dogato_analitica` (guía: `docs/MONGO_WSL.md`) | KPIs, bitácora y ETL (`etl/`: `python -m etl.run`; datos demo: `python -m db.historico_demo`) |
+| Analítica | MongoDB 9.0 en WSL2 (Ubuntu), BD `dogato_analitica` (guía: `docs/MONGO_WSL.md`; interfaz: MongoDB Compass) | KPIs, bitácora y ETL (`etl/`: `python -m etl.run`; datos demo: `python -m db.historico_demo`). KPIs en vivo: triggers `trg_kpi_*` avisan por el canal `dogato_kpi` y el API recalcula los KPIs afectados (`etl/en_vivo.py`); historial de activación en `usuario_estado` |
 | Backend | Python + FastAPI + SQLAlchemy 2 + psycopg 3 | `C:\Users\gh0st\Desktop\API_dog-ato` (este repo) |
 | Frontend | React 19 + Vite + Tailwind 4 + framer-motion + lucide-react | `C:\Users\gh0st\Desktop\APP_dog-ato` |
 | Despliegue | Vercel (propuesta); front en https://appdog-ato.vercel.app (versión mockup) | — |

@@ -528,6 +528,100 @@ FROM usuario u, perfil p
 WHERE u.email = 'admin@veterinaria.com' AND p.nombre = 'Administrador del sistema';
 
 -- ---------------------------------------------------------------------
+-- KPIs EN VIVO (inicio)
+-- Historial de activación de usuarios, para que cada periodo cuente a quienes estaban activos en esa fecha,
+-- y aviso a la API (canal dogato_kpi) cada vez que cambian los datos que usan los KPIs: la API recalcula en
+-- MongoDB solo los KPIs afectados. Se puede ejecutar de nuevo sin duplicar nada; la API lo aplica al iniciar.
+-- ---------------------------------------------------------------------
+SET LOCAL client_min_messages = warning;
+
+CREATE TABLE IF NOT EXISTS usuario_estado (
+    id_usuario_estado  INTEGER GENERATED ALWAYS AS IDENTITY,
+    id_usuario         INTEGER NOT NULL,
+    activo             BOOLEAN NOT NULL,
+    desde              TIMESTAMP NOT NULL,
+    CONSTRAINT pk_usuario_estado PRIMARY KEY (id_usuario_estado),
+    CONSTRAINT fk_usuario_estado_usuario FOREIGN KEY (id_usuario) REFERENCES usuario (id_usuario) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS ix_usuario_estado_usuario ON usuario_estado (id_usuario, desde);
+
+-- Usuarios que existían antes del historial: su estado actual desde su fecha de creación
+INSERT INTO usuario_estado (id_usuario, activo, desde)
+SELECT u.id_usuario, u.activo, u.fecha_creacion
+FROM usuario u
+WHERE NOT EXISTS (SELECT 1 FROM usuario_estado e WHERE e.id_usuario = u.id_usuario);
+
+-- Al crear un usuario o cambiar su estado queda una fila con la fecha del cambio
+CREATE OR REPLACE FUNCTION fn_usuario_estado_registrar() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF TG_OP = 'INSERT' THEN
+        INSERT INTO usuario_estado (id_usuario, activo, desde) VALUES (NEW.id_usuario, NEW.activo, NEW.fecha_creacion);
+    ELSIF NEW.activo IS DISTINCT FROM OLD.activo THEN
+        INSERT INTO usuario_estado (id_usuario, activo, desde) VALUES (NEW.id_usuario, NEW.activo, now());
+    END IF;
+    RETURN NULL;
+END $$;
+DROP TRIGGER IF EXISTS trg_usuario_estado ON usuario;
+CREATE TRIGGER trg_usuario_estado AFTER INSERT OR UPDATE OF activo ON usuario
+    FOR EACH ROW EXECUTE FUNCTION fn_usuario_estado_registrar();
+
+-- Usuarios activos en un momento dado (lo usa el ETL para ADM-01, ADM-02 y ADM-09)
+CREATE OR REPLACE FUNCTION fn_usuarios_activos_en(p_momento TIMESTAMP)
+RETURNS TABLE (id_usuario INTEGER) LANGUAGE sql STABLE AS $$
+    SELECT e.id_usuario
+    FROM (SELECT DISTINCT ON (x.id_usuario) x.id_usuario, x.activo
+          FROM usuario_estado x
+          WHERE x.desde <= p_momento
+          ORDER BY x.id_usuario, x.desde DESC, x.id_usuario_estado DESC) e
+    WHERE e.activo
+$$;
+
+-- Aviso de cambio: un mensaje por sentencia con el nombre de la tabla
+CREATE OR REPLACE FUNCTION fn_kpi_notificar() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    PERFORM pg_notify('dogato_kpi', TG_TABLE_NAME);
+    RETURN NULL;
+END $$;
+
+DROP TRIGGER IF EXISTS trg_kpi_usuario ON usuario;
+CREATE TRIGGER trg_kpi_usuario AFTER INSERT OR UPDATE OR DELETE OR TRUNCATE ON usuario
+    FOR EACH STATEMENT EXECUTE FUNCTION fn_kpi_notificar();
+DROP TRIGGER IF EXISTS trg_kpi_usuario_estado ON usuario_estado;
+CREATE TRIGGER trg_kpi_usuario_estado AFTER INSERT OR UPDATE OR DELETE OR TRUNCATE ON usuario_estado
+    FOR EACH STATEMENT EXECUTE FUNCTION fn_kpi_notificar();
+DROP TRIGGER IF EXISTS trg_kpi_usuario_perfil ON usuario_perfil;
+CREATE TRIGGER trg_kpi_usuario_perfil AFTER INSERT OR UPDATE OR DELETE OR TRUNCATE ON usuario_perfil
+    FOR EACH STATEMENT EXECUTE FUNCTION fn_kpi_notificar();
+DROP TRIGGER IF EXISTS trg_kpi_rol ON rol;
+CREATE TRIGGER trg_kpi_rol AFTER INSERT OR UPDATE OR DELETE OR TRUNCATE ON rol
+    FOR EACH STATEMENT EXECUTE FUNCTION fn_kpi_notificar();
+DROP TRIGGER IF EXISTS trg_kpi_perfil ON perfil;
+CREATE TRIGGER trg_kpi_perfil AFTER INSERT OR UPDATE OR DELETE OR TRUNCATE ON perfil
+    FOR EACH STATEMENT EXECUTE FUNCTION fn_kpi_notificar();
+DROP TRIGGER IF EXISTS trg_kpi_modulo ON modulo;
+CREATE TRIGGER trg_kpi_modulo AFTER INSERT OR UPDATE OR DELETE OR TRUNCATE ON modulo
+    FOR EACH STATEMENT EXECUTE FUNCTION fn_kpi_notificar();
+DROP TRIGGER IF EXISTS trg_kpi_perfil_modulo_permiso ON perfil_modulo_permiso;
+CREATE TRIGGER trg_kpi_perfil_modulo_permiso AFTER INSERT OR UPDATE OR DELETE OR TRUNCATE ON perfil_modulo_permiso
+    FOR EACH STATEMENT EXECUTE FUNCTION fn_kpi_notificar();
+DROP TRIGGER IF EXISTS trg_kpi_veterinario ON veterinario;
+CREATE TRIGGER trg_kpi_veterinario AFTER INSERT OR UPDATE OR DELETE OR TRUNCATE ON veterinario
+    FOR EACH STATEMENT EXECUTE FUNCTION fn_kpi_notificar();
+DROP TRIGGER IF EXISTS trg_kpi_propietario ON propietario;
+CREATE TRIGGER trg_kpi_propietario AFTER INSERT OR UPDATE OR DELETE OR TRUNCATE ON propietario
+    FOR EACH STATEMENT EXECUTE FUNCTION fn_kpi_notificar();
+DROP TRIGGER IF EXISTS trg_kpi_mascota ON mascota;
+CREATE TRIGGER trg_kpi_mascota AFTER INSERT OR UPDATE OR DELETE OR TRUNCATE ON mascota
+    FOR EACH STATEMENT EXECUTE FUNCTION fn_kpi_notificar();
+DROP TRIGGER IF EXISTS trg_kpi_cita ON cita;
+CREATE TRIGGER trg_kpi_cita AFTER INSERT OR UPDATE OR DELETE OR TRUNCATE ON cita
+    FOR EACH STATEMENT EXECUTE FUNCTION fn_kpi_notificar();
+DROP TRIGGER IF EXISTS trg_kpi_historial_clinico ON historial_clinico;
+CREATE TRIGGER trg_kpi_historial_clinico AFTER INSERT OR UPDATE OR DELETE OR TRUNCATE ON historial_clinico
+    FOR EACH STATEMENT EXECUTE FUNCTION fn_kpi_notificar();
+-- KPIs EN VIVO (fin)
+
+-- ---------------------------------------------------------------------
 -- DATOS DE DEMOSTRACIÓN (los mismos del mockup del frontend)
 -- Se pueden borrar esta sección completa sin afectar la estructura ni la seguridad.
 -- Los IDs se asumen consecutivos porque la BD se crea siempre desde cero.
@@ -544,6 +638,12 @@ SELECT fn_crear_veterinario(1, '1055667788', 'Diego', 'Salazar', 'diego.salazar@
            'Calle 12 Sur #28-40, Envigado', crypt('Vet12345*', gen_salt('bf', 10)), 'Cirugía', 'MV-0003',
            (SELECT id_perfil FROM perfil WHERE nombre = 'Médico veterinario'));
 UPDATE usuario SET activo = FALSE WHERE email = 'diego.salazar@dogato.com';
+
+-- Los veterinarios de ejemplo trabajan desde agosto de 2026 (las citas de ejemplo empiezan el 20); su historial lo refleja
+UPDATE usuario SET fecha_creacion = '2026-08-01 08:00' WHERE email LIKE '%@dogato.com';
+UPDATE usuario_estado e SET desde = u.fecha_creacion
+FROM usuario u
+WHERE u.id_usuario = e.id_usuario AND u.email LIKE '%@dogato.com';
 
 -- Propietarios (todos con cédula de ciudadanía, id_tipo_documento = 1)
 INSERT INTO propietario (id_tipo_documento, documento, nombres, apellidos, telefono, email, direccion) VALUES

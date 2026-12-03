@@ -343,6 +343,12 @@ Con la API detenida o en otra ventana de PowerShell, en la carpeta del API:
 ```
 Esperado: `Ejecución ...: ok · 19 KPIs · ... resultados`. Sin `historico_demo` el dashboard funciona, pero casi sin historia.
 
+Desde aquí los KPIs se mantienen solos: mientras el API está encendido, cada vez que se crea, edita o borra un dato que usa algún KPI,
+PostgreSQL avisa al API (triggers de `db/DDL.sql`) y este recalcula en MongoDB solo los KPIs afectados, en uno o dos segundos.
+
+Para ver MongoDB con interfaz gráfica instala MongoDB Compass en Windows y conéctalo con la misma cadena de `MONGO_URL`
+(`docs/MONGO_WSL.md`, sección 5).
+
 ---
 
 ## 8. Configurar y arrancar el frontend
@@ -375,6 +381,9 @@ Deberías ver el menú **Seguridad** (Veterinarios, Roles, Perfiles, Módulos y 
 9.3b Abre **Dashboard de KPIs**: el administrador ve los 11 KPIs de la clínica, con un filtro por veterinario y el botón «Actualizar KPIs»;
 el veterinario ve solo sus 8 KPIs. En una pantalla angosta (o achicando la ventana) el menú lateral se convierte en un botón ☰.
 
+9.3c KPIs en vivo: con el dashboard del administrador abierto, crea un propietario en **Gestión clínica → Propietarios** y vuelve al
+dashboard. En menos de 5 segundos «Crecimiento de la base de clientes» (ADM-10) sube en 1, sin pulsar «Actualizar KPIs».
+
 9.4 Mira la sesión dentro de Redis. **(Ubuntu)**:
 ```bash
 redis-cli --user dogato_api --pass TU_CLAVE_REDIS --no-auth-warning
@@ -382,7 +391,7 @@ KEYS dogato:*
 ```
 (un comando por línea). Verás llaves como `dogato:sesion:...` y `dogato:cred:...`. Al cerrar sesión en la interfaz, la `sesion` desaparece.
 
-9.5 *(Opcional)* Ejecuta las 70 pruebas automáticas sobre una base de pruebas aparte, para no tocar tus datos:
+9.5 *(Opcional)* Ejecuta las 74 pruebas automáticas sobre una base de pruebas aparte, para no tocar tus datos:
 ```powershell
 cd $HOME\Desktop\API_dog-ato
 & "C:\Program Files\PostgreSQL\18\bin\psql.exe" -U postgres -v bd=dogato_test -f db\DDL.sql
@@ -390,7 +399,7 @@ $env:DATABASE_URL = "postgresql+psycopg://postgres:TU_CLAVE_POSTGRES@localhost:5
 .\venv\Scripts\python -m pytest tests -q
 Remove-Item Env:DATABASE_URL
 ```
-Esperado: `70 passed`. Requieren Postgres, Redis y MongoDB encendidos. En MongoDB usan la base `dogato_analitica_test`.
+Esperado: `74 passed`. Requieren Postgres, Redis y MongoDB encendidos. En MongoDB usan la base `dogato_analitica_test`.
 
 9.6 *(Opcional)* Prueba de punta a punta con todo encendido (API y frontend incluidos). Crea un veterinario, mascotas y citas de prueba,
 revisa los KPIs y el dashboard, y al final borra lo que creó:
@@ -450,6 +459,7 @@ ejecutar el paso 3.2 (recrea la base) y reinicia la API.
 | `Authentication failed` al ejecutar `etl.inicializar` o `etl.run` | Usuario o clave de MongoDB distintos a los de `MONGO_URL` | Alinea `MONGO_URL` con el usuario creado en 6b.2 |
 | `historico_demo` dice "ya estaba cargado" | Ya se ejecutó sobre esa base | Es normal; para repetirlo hay que recrear la base (paso 3) |
 | El dashboard aparece vacío o "Sin cálculos" | No se ha ejecutado el ETL | `.\venv\Scripts\python -m etl.run` o el botón «Actualizar KPIs» |
+| Los KPIs no cambian solos al crear o editar datos | El API no está encendido o tiene `KPI_EN_VIVO=false` | Enciende el API; en su ventana debe aparecer «KPIs en vivo: escuchando cambios...» |
 | Las pruebas de ETL fallan con `not authorized on dogato_analitica_test` | Al usuario de MongoDB le falta la base de pruebas | Ejecuta el `grantRolesToUser` de `docs/MONGO_WSL.md` |
 | El menú no muestra Analítica | La base se creó con un `DDL.sql` anterior | Vuelve a ejecutar el paso 3 con el `DDL.sql` actual y reinicia sesión |
 
@@ -480,6 +490,9 @@ EXACTAMENTE el archivo INSTALACION_COMPANEROS.md (adjunto). Reglas:
 - **Puertos:** Postgres 5432 · Redis 6379 · MongoDB 27017 · API 8000 · Frontend 5173 (el CORS del API solo permite `http://localhost:5173` por defecto).
 - **MongoDB:** autorización habilitada; usuario `admin` (root) y usuario `dogato_api` con `readWrite` y `dbAdmin` sobre `dogato_analitica` y `dogato_analitica_test`.
   Tras crear `.env`: `python -m etl.inicializar`, `python -m db.historico_demo` (una vez) y `python -m etl.run`. Detalle en `docs/MONGO_WSL.md`.
+- **KPIs en vivo:** al iniciar, el API instala (si faltan) la tabla `usuario_estado`, la función `fn_usuarios_activos_en` y los triggers
+  `trg_kpi_*` de la sección «KPIs EN VIVO» de `db/DDL.sql`, y escucha el canal `dogato_kpi` de PostgreSQL para recalcular los KPIs
+  afectados por cada cambio (`etl/en_vivo.py`). No requiere pasos manuales.
 - **Archivos que el usuario debe crear (NUNCA van a git):**
   - `API_dog-ato/.env` (copiar de `.env.example`) con exactamente estas variables activas: `DATABASE_URL`, `REDIS_HOST`, `REDIS_PORT`, `REDIS_USER`, `REDIS_PASSWORD`, `MONGO_URL`
     (formato `mongodb://dogato_api:<clave>@localhost:27017/dogato_analitica?authSource=dogato_analitica`; las pruebas exigen que contenga `/dogato_analitica?`).
@@ -504,7 +517,8 @@ Ejecutar y comprobar, en este orden:
 7. `POST http://localhost:8000/auth/login` con `{"email":"admin@veterinaria.com","password":"Admin12345*"}` → HTTP 200 con `access_token`, `menu` (3 carpetas: SEGURIDAD, GESTION_CLINICA, ANALITICA) y `origen_credenciales: "postgres"`; repetirlo → `"redis"`.
 8. `.\venv\Scripts\python -m etl.run` → `ok · 19 KPIs`; `GET /dashboard/resumen` con el token del administrador → 200 y 11 KPIs.
 9. `GET http://localhost:5173` → 200 y el login funciona en el navegador.
-10. (Opcional) pruebas sobre `dogato_test` como en 9.5 → `70 passed`; `python -m scripts.e2e_flujo` → `Sin fallos`.
+10. (Opcional) pruebas sobre `dogato_test` como en 9.5 → `74 passed`; `python -m scripts.e2e_flujo` → `Sin fallos`.
+10b. Con el API encendido: `psql -U postgres -d dogato -tA -c "select count(*) from pg_trigger where tgname like 'trg_kpi_%'"` → `12`.
 11. `git status` en ambos repos no debe mostrar `.env` ni `.env.local` (están ignorados).
 
 ### 12.4 Cuándo detenerse y preguntar

@@ -221,7 +221,7 @@ sudo systemctl restart mongod
 2. **Seguridad:** entrar con `dogato_api` → `db.runCommand({ connectionStatus: 1 })` → `show dbs` (solo ve su base).
 3. **Comandos básicos:** `insertOne`, `find`, `updateOne`, `deleteOne` y `drop` sobre `demo`.
 4. **KPIs:** `db.kpi_catalogo.find({ rol: "Veterinario" })` y la serie de ADM-07 en `kpi_resultados`.
-5. **En vivo:** iniciar sesión en la plataforma, pulsar **Actualizar KPIs** en el dashboard y mostrar la nueva ejecución en `etl_ejecuciones` y el valor de ADM-01.
+5. **En vivo:** con Compass abierto en `kpi_resultados` (filtro `{ codigo: "ADM-01" }`, orden `{ "periodo.inicio": -1 }`), crear un veterinario en la plataforma: en uno o dos segundos el total de usuarios del día sube en 1, sin pulsar nada. En `etl_ejecuciones` aparece la ejecución con `origen: "en_vivo"` y `motivo: ["usuario", ...]`, y el dashboard se actualiza solo.
 6. **Calidad de los datos:** el `insertOne` inválido que MongoDB rechaza y el `explain` que usa el índice.
 
 ---
@@ -234,6 +234,12 @@ PostgreSQL guarda la operación de la clínica; MongoDB guarda la parte analíti
 **¿Qué pasa si borro los resultados?**
 Nada grave: el ETL los vuelve a calcular desde PostgreSQL y la bitácora. Solo se pierden los eventos de acceso que ya no estén en Redis.
 
+**¿Hay que correr el ETL después de cada cambio?**
+No. PostgreSQL avisa a la API con un trigger cada vez que cambia un dato que usa algún KPI (crear, editar o borrar, desde la plataforma o directamente en la base), y la API recalcula solo esos KPIs. `python -m etl.run` y el botón **Actualizar KPIs** siguen sirviendo para recalcular todo a mano.
+
+**Si creo un usuario hoy, ¿cambia el KPI de meses anteriores?**
+No. Cada periodo cuenta a los usuarios que estaban activos en esa fecha (tabla `usuario_estado` en PostgreSQL). Crear, desactivar o reactivar un usuario cambia los resultados desde ese momento en adelante.
+
 **¿Repetir el ETL duplica los datos?**
 No. Cada resultado tiene una clave única (KPI, periodo y veterinario); repetirlo actualiza el mismo documento.
 
@@ -244,7 +250,7 @@ Son del periodo en curso (el día, la semana o el mes que todavía no termina). 
 No. Solo el dashboard muestra que la analítica no está disponible. El login, las citas y lo demás siguen funcionando, porque dependen de PostgreSQL y Redis.
 
 **¿Cómo lo veo en una interfaz gráfica?**
-Con MongoDB Compass en Windows, pegando la misma cadena de conexión de `MONGO_URL`.
+Con MongoDB Compass en Windows, pegando la misma cadena de conexión de `MONGO_URL` (ver `docs/MONGO_WSL.md`, sección 5). Ahí se ven las cinco colecciones, sus documentos, el validador (pestaña *Validation*), los índices (*Indexes*) y se pueden armar consultas y agregaciones (*Aggregations*) sin escribir comandos.
 
 **¿Por qué se apaga MongoDB cuando cierro Ubuntu?**
 WSL se apaga cuando no queda ninguna ventana ni proceso abierto, y MongoDB y Redis se apagan con él. El script `scripts\iniciar_servicios.ps1` lo deja encendido.

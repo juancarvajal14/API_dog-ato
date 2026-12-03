@@ -1,8 +1,8 @@
 """Prueba de punta a punta contra las instancias en ejecución (API, PostgreSQL, Redis y MongoDB).
 
-Crea un veterinario, un propietario, mascotas y citas a través del API, completa y cancela citas,
-ejecuta el ETL y comprueba los KPIs en MongoDB y en el dashboard. Al terminar borra todo lo que creó y verifica que
-la base de datos, Redis y MongoDB queden exactamente como estaban.
+Crea un veterinario, un propietario, mascotas y citas a través del API, completa y cancela citas y comprueba que
+los KPIs se recalculan solos en MongoDB (KPIs en vivo) y en el dashboard. Al terminar borra todo lo que creó y verifica
+que la base de datos, Redis y MongoDB queden exactamente como estaban.
 
 Uso: .\\venv\\Scripts\\python -m scripts.e2e_flujo
 """
@@ -13,7 +13,6 @@ import time
 from datetime import date, datetime, timedelta
 
 import httpx
-from bson import ObjectId
 from sqlalchemy import text
 
 from core import redis_client as rc
@@ -21,18 +20,16 @@ from core.database import engine
 from core.mongo_client import db as mongo
 from core.redis_client import cliente as redis
 from etl import redis_a_mongo
-from etl.run import ejecutar
 
 API = "http://localhost:8000"
 FRONTEND = "http://localhost:5173"
 ADMIN = ("admin@veterinaria.com", "Admin12345*")
 CLAVE_VET = "ClaveE2E2026!"
-TABLAS = ["usuario", "usuario_perfil", "veterinario", "propietario", "mascota", "cita", "historial_clinico"]
+TABLAS = ["usuario", "usuario_estado", "usuario_perfil", "veterinario", "propietario", "mascota", "cita", "historial_clinico"]
 
 fallos: list[str] = []
 creados = {"admin": None, "usuario": None, "veterinario": None, "propietario": None, "mascotas": [], "citas": []}
 tokens: list[str] = []
-ejecuciones: list = []
 
 
 def verificar(descripcion: str, condicion: bool, detalle="") -> bool:
@@ -40,6 +37,28 @@ def verificar(descripcion: str, condicion: bool, detalle="") -> bool:
     if not condicion:
         fallos.append(descripcion)
     return condicion
+
+
+def esperar_recalculo(desde: datetime) -> float | None:
+    """Espera a que terminen los recálculos en vivo que empezaron después de 'desde'. Devuelve los segundos que tardó."""
+    limite = time.time() + 30
+    while time.time() < limite:
+        corridas = list(mongo.etl_ejecuciones.find({"origen": "en_vivo", "inicio": {"$gte": desde}}))
+        if corridas and all(c["estado"] != "en_curso" for c in corridas):
+            fin = max(c["fin"] for c in corridas)
+            if (datetime.now() - fin).total_seconds() > 1:
+                return (fin - desde).total_seconds()
+        time.sleep(0.2)
+    return None
+
+
+def esperar_quietud() -> None:
+    limite = time.time() + 30
+    while time.time() < limite:
+        ultimo = mongo.etl_ejecuciones.find_one({}, sort=[("inicio", -1)])
+        if not ultimo or (ultimo.get("fin") and (datetime.now() - ultimo["fin"]).total_seconds() > 1.5):
+            return
+        time.sleep(0.2)
 
 
 def conteos() -> dict:
@@ -82,9 +101,9 @@ def flujo(api: httpx.Client, marca: str, ahora: datetime) -> None:
     print("\n2. El administrador crea un veterinario")
     r = login(api, *ADMIN).json()
     admin, creados["admin"] = r["access_token"], r["usuario"]["id_usuario"]
-    referencia = ejecutar(ahora.date(), ahora.date(), origen="e2e")
-    ejecuciones.append(referencia["_id"])
-    verificar("ETL de referencia sin errores", referencia["estado"] == "ok", referencia["errores"])
+    esperar_quietud()
+    antes = {c: kpi(c) for c in ("ADM-01", "ADM-03", "ADM-08", "ADM-10")}
+    momento = datetime.now()
     cc = next(t["id"] for t in api.get("/catalogos/tipos-documento", headers=auth(admin)).json() if t["abreviacion"] == "CC")
     perfil = api.get("/catalogos/perfiles-veterinario", headers=auth(admin)).json()[0]["id"]
     email_vet = f"{marca.lower()}@dogato.com"
@@ -98,6 +117,10 @@ def flujo(api: httpx.Client, marca: str, ahora: datetime) -> None:
     creados["veterinario"], creados["usuario"] = vet["id"], vet["id_usuario"]
     verificar("aparece en la lista de veterinarios", any(v["id"] == vet["id"] for v in api.get("/veterinarios", headers=auth(admin)).json()))
     verificar("un documento repetido se rechaza (409)", api.post("/veterinarios", json=datos_vet, headers=auth(admin)).status_code == 409)
+    segundos = esperar_recalculo(momento)
+    verificar(f"el alta se refleja sola en los KPIs ({segundos or 0:.1f} s, sin correr el ETL)", segundos is not None)
+    verificar("ADM-01 suma al usuario nuevo en el total de usuarios",
+              kpi("ADM-01").get("denominador") == antes["ADM-01"]["denominador"] + 1, kpi("ADM-01"))
 
     print("\n3. El veterinario inicia sesión")
     verificar("clave incorrecta (401)", login(api, email_vet, "mala-clave").status_code == 401)
@@ -154,11 +177,10 @@ def flujo(api: httpx.Client, marca: str, ahora: datetime) -> None:
     estados = sorted(c["estado"] for c in api.get(f"/citas?veterinario_id={vet['id']}", headers=auth(token)).json())
     verificar("estados de las 5 citas", estados == ["cancelada", "completada", "completada", "pendiente", "pendiente"], estados)
 
-    print("\n6. ETL y KPIs en MongoDB")
-    antes = {c: kpi(c) for c in ("ADM-01", "ADM-03", "ADM-08", "ADM-10")}
-    r = ejecutar(ahora.date(), ahora.date(), origen="e2e")
-    ejecuciones.append(r["_id"])
-    verificar("el ETL termina sin errores", r["estado"] == "ok", r["errores"])
+    print("\n6. KPIs en vivo en MongoDB")
+    segundos = esperar_recalculo(momento)
+    verificar("los cambios se recalcularon solos y sin errores", segundos is not None
+              and not mongo.etl_ejecuciones.find_one({"origen": "en_vivo", "inicio": {"$gte": momento}, "estado": "con_errores"}))
     verificar("la bitácora del veterinario llegó a MongoDB",
               {"login_ok", "login_fallido"} <= set(mongo.eventos_login.distinct("tipo", {"email": email_vet})))
     hoy = mongo.actividad_diaria.find_one({"_id": ahora.date().isoformat()}) or {"usuarios": []}
@@ -210,8 +232,6 @@ def flujo(api: httpx.Client, marca: str, ahora: datetime) -> None:
                  if x["id"] == v), {})
     verificar("aparece en el comparativo de VET-01 con 50 %", fila.get("valor") == 50.0, fila)
     r = api.post("/dashboard/actualizar", headers=auth(admin))
-    if r.status_code == 200:
-        ejecuciones.append(ObjectId(r.json()["id"]))
     verificar("el administrador recalcula los KPIs desde la plataforma",
               r.status_code == 200 and r.json()["estado"] == "ok" and r.json()["origen"] == "plataforma", r.text)
 
@@ -227,8 +247,10 @@ def flujo(api: httpx.Client, marca: str, ahora: datetime) -> None:
     api.post("/auth/logout", headers=auth(admin))
 
 
-def limpiar(marca: str, inicio_bitacora: str, admin_ya_activo: bool, cache_admin: bool, respaldo: list, dia: date) -> None:
+def limpiar(marca: str, inicio_bitacora: str, admin_ya_activo: bool, cache_admin: bool, respaldo: list, dia: date,
+            inicio: datetime) -> None:
     print("\n9. Limpieza")
+    borrado = datetime.now()
     with engine.begin() as c:
         c.execute(text("ALTER TABLE historial_clinico DISABLE TRIGGER trg_historial_valida"))
         c.execute(text("DELETE FROM historial_clinico WHERE id_cita = ANY(:ids)"), {"ids": creados["citas"]})
@@ -265,7 +287,9 @@ def limpiar(marca: str, inicio_bitacora: str, admin_ya_activo: bool, cache_admin
     if quitar:
         mongo.actividad_diaria.update_one({"_id": dia.isoformat()}, {"$pull": {"usuarios": {"$in": quitar}}})
     mongo.actividad_diaria.delete_one({"_id": dia.isoformat(), "usuarios": {"$size": 0}})
-    mongo.etl_ejecuciones.delete_many({"_id": {"$in": ejecuciones}})
+    esperar_recalculo(borrado)
+    esperar_quietud()
+    mongo.etl_ejecuciones.delete_many({"inicio": {"$gte": inicio}})
     mongo.kpi_resultados.delete_many({})
     if respaldo:
         mongo.kpi_resultados.insert_many(respaldo)
@@ -279,6 +303,8 @@ def main() -> int:
     marca = f"E2E{int(time.time()) % 100000:05d}"
     dia = ahora.date()
 
+    esperar_quietud()
+    inicio = datetime.now()
     redis_a_mongo.copiar_eventos(mongo)
     redis_a_mongo.copiar_actividad(mongo)
     conteos_antes = conteos()
@@ -301,7 +327,7 @@ def main() -> int:
         verificar("el flujo se ejecuta sin excepciones", False, repr(e))
     finally:
         creados["admin"] = creados["admin"] or id_admin
-        limpiar(marca, inicio_bitacora, admin_ya_activo, cache_admin, respaldo, dia)
+        limpiar(marca, inicio_bitacora, admin_ya_activo, cache_admin, respaldo, dia, inicio)
 
     print("\n10. Todo quedó como estaba")
     verificar("PostgreSQL: mismos registros en todas las tablas", conteos() == conteos_antes, conteos())

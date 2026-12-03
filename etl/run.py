@@ -5,6 +5,7 @@ Uso:
   python -m etl.run --desde 2026-08-01 --hasta 2026-09-30 --kpi ADM-07 VET-02
 """
 import argparse
+import threading
 from datetime import date, datetime
 
 import redis
@@ -13,9 +14,12 @@ from sqlalchemy import text
 
 from core.database import engine
 from core.mongo_client import db
-from etl import redis_a_mongo
+from etl import en_vivo, redis_a_mongo
 from etl.kpis import KPIS, Contexto
 from etl.periodos import periodo_de, periodos
+
+
+_candado = threading.Lock()
 
 
 def _cumple(valor, meta: dict):
@@ -30,7 +34,13 @@ def _seis_meses_antes(dia: date) -> date:
 
 
 def ejecutar(desde: date | None = None, hasta: date | None = None, codigos: list[str] | None = None,
-             ahora: datetime | None = None, origen: str = "manual") -> dict:
+             ahora: datetime | None = None, origen: str = "manual", motivo: list[str] | None = None) -> dict:
+    en_vivo.asegurar_esquema()
+    with _candado:
+        return _ejecutar(desde, hasta, codigos, ahora, origen, motivo)
+
+
+def _ejecutar(desde, hasta, codigos, ahora, origen, motivo) -> dict:
     ahora = ahora or datetime.now()
     hasta = hasta or ahora.date()
     desde = desde or _seis_meses_antes(hasta)
@@ -39,6 +49,8 @@ def ejecutar(desde: date | None = None, hasta: date | None = None, codigos: list
         "parametros": {"desde": desde.isoformat(), "hasta": hasta.isoformat(), "kpis": codigos or "todos"},
         "carga_redis": {}, "kpis": [], "errores": [],
     }
+    if motivo:
+        ejecucion["motivo"] = motivo
     ejecucion["_id"] = db.etl_ejecuciones.insert_one(ejecucion).inserted_id
 
     try:
@@ -52,17 +64,22 @@ def ejecutar(desde: date | None = None, hasta: date | None = None, codigos: list
     catalogo = {k["_id"]: k for k in db.kpi_catalogo.find({"activo": True})}
     with engine.connect() as pg:
         ctx = Contexto(pg, db, ahora)
-        veterinarios = list(pg.execute(text("SELECT id_veterinario FROM veterinario ORDER BY 1")).scalars())
+        veterinarios = dict(pg.execute(text("""
+            SELECT v.id_veterinario,
+                   least(min(e.desde), (SELECT min(c.fecha_hora) FROM cita c WHERE c.id_veterinario = v.id_veterinario))
+            FROM veterinario v JOIN usuario_estado e USING (id_usuario)
+            GROUP BY v.id_veterinario ORDER BY 1""")).all())
         for kpi in KPIS:
             if kpi.codigo not in catalogo or (codigos and kpi.codigo not in codigos):
                 continue
             definicion = catalogo[kpi.codigo]
             tipo = definicion["periodo"]
             lista = [periodo_de(tipo, ahora.date())] if kpi.foto else periodos(tipo, desde, hasta)
-            ambitos = [None] if definicion["ambito"] == "clinica" else veterinarios
             try:
                 ops = []
                 for p in lista:
+                    ambitos = [None] if definicion["ambito"] == "clinica" else [
+                        v for v, alta in veterinarios.items() if alta < p.fin]
                     for vet in ambitos:
                         valor, numerador, denominador = kpi.transformar(kpi.extraer(ctx, p, vet))
                         clave = {
@@ -80,6 +97,9 @@ def ejecutar(desde: date | None = None, hasta: date | None = None, codigos: list
                         ))
                 if ops:
                     db.kpi_resultados.bulk_write(ops, ordered=False)
+                db.kpi_resultados.delete_many({
+                    "codigo": kpi.codigo, "periodo.tipo": tipo, "periodo.inicio": {"$in": [p.inicio for p in lista]},
+                    "id_ejecucion": {"$ne": ejecucion["_id"]}})
                 ejecucion["kpis"].append({"codigo": kpi.codigo, "resultados": len(ops)})
             except Exception as e:
                 pg.rollback()

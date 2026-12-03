@@ -4,6 +4,7 @@ from pathlib import Path
 from dotenv import dotenv_values
 
 os.environ.setdefault("REDIS_PREFIJO", "dogato_test:")
+os.environ.setdefault("KPI_EN_VIVO", "false")
 
 if "MONGO_URL" not in os.environ:
     url = dotenv_values(Path(__file__).parents[1] / ".env").get("MONGO_URL")

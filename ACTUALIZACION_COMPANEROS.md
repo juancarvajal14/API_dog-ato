@@ -1,7 +1,11 @@
 # DOG-ATO · Actualizar tu copia a la entrega de KPIs
 
 Esta guía es para quien ya tenía DOG-ATO funcionando con la primera entrega (PostgreSQL, Redis, API y frontend) y necesita llevarlo
-al estado actual: MongoDB, el proceso ETL de los KPIs, el Dashboard de KPIs y la plataforma adaptada a celular.
+al estado actual: MongoDB, el proceso ETL de los KPIs, el Dashboard de KPIs con recálculo en vivo, MongoDB Compass y la
+plataforma adaptada a celular.
+
+Si ya habías hecho esta actualización antes, lo nuevo es el recálculo en vivo y Compass: haz `git pull` en los dos repositorios,
+reinicia el API (al arrancar instala solo los triggers que necesita) e instala Compass (paso K). Luego revisa V10.
 
 Puedes seguirla a mano, sección por sección, o dársela a un asistente de IA: la sección 1 trae un prompt listo para copiar. El asistente
 primero revisa qué tienes, luego te propone solo lo que falta y lo hace contigo paso a paso.
@@ -21,7 +25,9 @@ Si no tienes nada instalado todavía, usa [`INSTALACION_COMPANEROS.md`](INSTALAC
 | `.env` del API | Nueva variable `MONGO_URL` | Agregarla con tu clave |
 | Base de datos `dogato` | Nuevo módulo de menú «Analítica → Dashboard de KPIs» y sus permisos | Recrear la base o aplicar el SQL de la sección 4.E |
 | Redis | Ahora también guarda la bitácora de accesos | Nada: tu usuario `dogato_api` ya tiene los permisos necesarios |
-| Pruebas | 70 pruebas y una prueba de punta a punta | Opcional, para verificar |
+| KPIs en vivo | Triggers en PostgreSQL avisan al API cada vez que cambia un dato y el API recalcula solo los KPIs afectados; nueva tabla `usuario_estado` con el historial de activación de los usuarios | Nada: el API lo instala solo al iniciar (también viene en `db/DDL.sql`) |
+| Interfaz de MongoDB | MongoDB Compass en Windows | Instalarlo y conectarlo (paso K) |
+| Pruebas | 74 pruebas y una prueba de punta a punta | Opcional, para verificar |
 
 ---
 
@@ -97,6 +103,8 @@ Ninguno de estos comandos modifica nada.
 | D14 | Historia de demostración cargada | `& "<psql>" -U postgres -d dogato -tA -c "select count(*) from propietario where documento like 'HD%'"` | `320` (o `0` si nunca se cargó) |
 | D15 | Catálogo y resultados en MongoDB | `.\venv\Scripts\python -c "from core.mongo_client import db; print(db.kpi_catalogo.count_documents({}), db.kpi_resultados.count_documents({}))"` | `19` y un número mayor que 0 |
 | D16 | Librerías del frontend | `Test-Path ..\APP_dog-ato\node_modules` | `True` |
+| D17 | Triggers de KPIs en vivo (con el API ya iniciado una vez con el código nuevo) | `& "<psql>" -U postgres -d dogato -tA -c "select count(*) from pg_trigger where tgname like 'trg_kpi_%'"` | `12` |
+| D18 | MongoDB Compass | `Test-Path $env:LOCALAPPDATA\MongoDBCompass\MongoDBCompass.exe` | `True` |
 
 Cómo leer el resultado:
 - **D3 o D4 en `False`:** falta el paso A.
@@ -107,6 +115,8 @@ Cómo leer el resultado:
 - **D13 da `0`:** falta el paso E.
 - **D14 da `0`:** el paso G es opcional pero recomendado.
 - **D15 falla o da `0`:** faltan los pasos F y H.
+- **D17 da `0`:** el API no se ha iniciado con el código nuevo; haz el paso I.
+- **D18 en `False`:** falta el paso K.
 
 ---
 
@@ -204,7 +214,8 @@ ya la cargaste, responde «ya estaba cargado» y no hace nada.
 ```powershell
 .\venv\Scripts\python -m etl.run
 ```
-Esperado: `Ejecución ...: ok · 19 KPIs · ... resultados · ~1 s`.
+Esperado: `Ejecución ...: ok · 19 KPIs · ... resultados · ~1 s`. Después de esto no hace falta repetirlo: el API recalcula todo al
+iniciar y, mientras está encendido, recalcula solo lo que cambia.
 
 ### I. Arrancar todo
 ```powershell
@@ -213,8 +224,15 @@ powershell -ExecutionPolicy Bypass -File scripts\iniciar_servicios.ps1
 Mantiene WSL encendido, arranca Redis y MongoDB, revisa PostgreSQL y abre el API y el frontend. Si tienes varias distribuciones de
 Ubuntu, agrega `-Distro <distro>`. Si el frontend no está en una carpeta hermana llamada `APP_dog-ato`, agrega `-Frontend <ruta>`.
 
+En la ventana «DOG-ATO API» debe aparecer `KPIs en vivo: escuchando cambios en PostgreSQL (canal dogato_kpi) y en la bitácora de
+Redis`. Cada recálculo deja una línea como `KPIs en vivo: propietario -> ADM-10, ADM-11 (0.0 s, ok)`.
+
 ### J. Volver a iniciar sesión
 Los permisos se guardan en la sesión. Si tenías la plataforma abierta, cierra sesión y entra de nuevo para que aparezca «Analítica».
+
+### K. Instalar MongoDB Compass
+Sigue [`docs/MONGO_WSL.md`](docs/MONGO_WSL.md), sección 5: instalar el `.exe` de Windows (no pide administrador) y conectarlo con la
+misma cadena de `MONGO_URL`. Las colecciones ya existen, no hay que crearlas.
 
 ---
 
@@ -228,9 +246,10 @@ Los permisos se guardan en la sesión. Si tenías la plataforma abierta, cierra 
 | V4 | Dashboard del veterinario | Entrar con `andres.gomez@dogato.com` / `Vet12345*` | Solo «Mi desempeño» con 8 KPIs, sin filtro ni botón |
 | V5 | Recálculo desde la plataforma | Botón «Actualizar KPIs» con el administrador | Aviso verde con 19 indicadores |
 | V6 | Vista de celular | Achicar la ventana del navegador | Aparece el botón ☰ y el menú se abre como panel |
-| V7 | Pruebas automáticas (opcional) | `INSTALACION_COMPANEROS.md`, paso 9.5 | `70 passed` |
+| V7 | Pruebas automáticas (opcional) | `INSTALACION_COMPANEROS.md`, paso 9.5 | `74 passed` |
 | V8 | Prueba de punta a punta (opcional) | `.\venv\Scripts\python -m scripts.e2e_flujo` con todo encendido | `Sin fallos` |
 | V9 | Nada sensible en git | `git status` en los dos repositorios | No aparecen `.env` ni `.env.local` |
+| V10 | KPIs en vivo | Con el dashboard del administrador abierto, crea un propietario en Gestión clínica y vuelve al dashboard | En menos de 5 s ADM-10 sube en 1 sin pulsar «Actualizar KPIs»; en Compass, `etl_ejecuciones` muestra un documento con `origen: "en_vivo"` y `motivo: ["propietario"]` |
 
 Para practicar la demostración de MongoDB ante el profesor: [`docs/COMANDOS_MONGO_DOGATO.md`](docs/COMANDOS_MONGO_DOGATO.md).
 
@@ -251,6 +270,8 @@ Para practicar la demostración de MongoDB ante el profesor: [`docs/COMANDOS_MON
 | El puerto 27017 está ocupado en Windows | Hay un MongoDB instalado también en Windows | Detén el servicio de Windows o desinstálalo; DOG-ATO usa el de Ubuntu |
 | El menú no muestra Analítica | Falta el paso E o la sesión es anterior | Revisa D13 y vuelve a iniciar sesión |
 | El dashboard dice «Sin cálculos» | No se ha ejecutado el ETL | Paso H o el botón «Actualizar KPIs» |
+| Los KPIs no cambian solos al crear o editar datos | El API corre con código anterior o `KPI_EN_VIVO=false` en el `.env` | `git pull`, reinicia el API y revisa D17 y la línea «KPIs en vivo: escuchando...» en su ventana |
+| Compass no conecta | Cadena distinta a la del `.env` o MongoDB apagado | Copia `MONGO_URL` tal cual y revisa `/health` |
 | `historico_demo` dice «ya estaba cargado» | Ya se ejecutó sobre esta base | Es normal |
 | El script de inicio no encuentra Ubuntu | La distribución tiene otro nombre | `-Distro <nombre>` según `wsl -l -v` |
 | Redis o MongoDB se apagan solos | Se cerró la última ventana de Ubuntu y WSL se apagó | Usa el script de inicio, que mantiene WSL encendido |
@@ -280,6 +301,7 @@ Verificación:
   V7 pruebas .............. <n> passed / no ejecutadas
   V8 punta a punta ........ Sin fallos / no ejecutada
   V9 git sin secretos ..... ok / falla
+  V10 KPIs en vivo ........ ok / falla
 
 Pendiente: <lo que no se pudo completar y qué hace falta>
 ```

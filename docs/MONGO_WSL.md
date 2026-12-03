@@ -78,7 +78,29 @@ db.getCollectionInfos({ name: "kpi_resultados" })[0].options.validator
 ```
 Sin credenciales debe fallar: `mongosh --eval 'db.getSiblingDB("dogato_analitica").getCollectionNames()'` → `requires authentication`.
 
-Para verlo en una interfaz gráfica: MongoDB Compass en Windows, con la misma cadena de `MONGO_URL`.
+## 5. Interfaz gráfica: MongoDB Compass
+Compass se instala en Windows y se conecta al MongoDB de Ubuntu por `localhost:27017`, igual que el API.
+
+1. Descarga el instalador `.exe` de Windows de la última versión en https://github.com/mongodb-js/compass/releases
+   (archivo `mongodb-compass-<versión>-win32-x64.exe`) y ejecútalo. Se instala para tu usuario, sin permisos de
+   administrador, en `%LOCALAPPDATA%\MongoDBCompass`.
+2. En Compass: **Add new connection**, pega la misma cadena de `MONGO_URL` de tu `.env`, ponle nombre (por ejemplo
+   `DOG-ATO`), marca **Favorite** y pulsa **Save & Connect**.
+3. A la izquierda aparecen `dogato_analitica` y `dogato_analitica_test` con sus colecciones: `actividad_diaria`,
+   `etl_ejecuciones`, `eventos_login`, `kpi_catalogo` y `kpi_resultados`. No hay que crearlas: las crea
+   `python -m etl.inicializar` (y la API al iniciar).
+
+Qué mirar en cada colección:
+
+| Colección | Pestaña | Filtro u orden útil |
+|---|---|---|
+| `kpi_resultados` | Documents | Filtro `{ codigo: "ADM-01", "periodo.tipo": "diario" }`, orden `{ "periodo.inicio": -1 }` |
+| `etl_ejecuciones` | Documents | Orden `{ inicio: -1 }`: cada recálculo en vivo trae `origen: "en_vivo"` y el `motivo` |
+| `eventos_login` | Documents | Filtro `{ email: "admin@veterinaria.com" }`, orden `{ fecha: -1 }` |
+| `kpi_catalogo` | Documents | Filtro `{ rol: "Veterinario" }` |
+| cualquiera | Validation / Indexes | El `$jsonSchema` de cada colección y el índice único `uq_resultado` |
+
+Compass no se actualiza solo: después de un cambio en la plataforma pulsa **Refresh** (o el botón *Find* de nuevo).
 
 ## Ojo
 WSL se apaga cuando cierras la ventana de Ubuntu, y MongoDB y Redis se apagan con él. El script `scripts\iniciar_servicios.ps1`

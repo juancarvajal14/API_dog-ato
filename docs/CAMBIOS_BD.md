@@ -29,6 +29,7 @@ Portada a PostgreSQL, validada en 17 y 18, con estas correcciones:
 | Lógica de acceso | No existía en la BD | `fn_menu_usuario`, `fn_permisos_usuario`, `fn_tiene_permiso`, `v_matriz_permisos`, `fn_crear_veterinario` |
 | Despliegue | Había que crear la BD a mano | El script borra y recrea `dogato`, con datos demo y cuentas de desarrollo |
 | Tildes en Windows | `\connect` abre una conexión nueva y el cliente volvía a WIN1252: "Médico" se guardaba como "MÃ©dico" | `\encoding UTF8` también después de `\connect` (corregido el 2026-10-03; quien ejecutó el script antes debe volver a ejecutarlo) |
+| KPIs en vivo | Los KPIs solo cambiaban al correr el ETL, y los periodos pasados contaban a los usuarios activos de hoy (crear un usuario cambiaba el ADM-01 de meses anteriores) | Sección «KPIs EN VIVO» (2026-11-29): tabla `usuario_estado` con el historial de activación (la llena `trg_usuario_estado`), función `fn_usuarios_activos_en(momento)` y triggers `trg_kpi_*` por sentencia en las 12 tablas que usan los KPIs, que avisan con `pg_notify('dogato_kpi', tabla)`. Es idempotente y el API la aplica al iniciar, así que no hay que recrear la base |
 
 ## Qué cambia para el API y el frontend
 - Nombres: `id_*` en vez de `id`; `nombres/apellidos` en vez de `nombre/apellido`; `propietario.documento` + `id_tipo_documento`; `cita.fecha_hora` y `id_estado_cita` (en vez de `fecha` y `estado` texto); historial con `id_cita` y `fecha_registro`.

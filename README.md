@@ -46,6 +46,17 @@ powershell -ExecutionPolicy Bypass -File scripts\iniciar_servicios.ps1
 ```
 El dashboard (`/dashboard/*`) lee solo de MongoDB: cada usuario ve los KPIs de su rol y el veterinario solo los suyos. El administrador puede recalcularlos desde la plataforma (`POST /dashboard/actualizar`).
 
+**KPIs en vivo.** No hace falta correr el ETL después de cada cambio. Los triggers de la sección «KPIs EN VIVO» de `db/DDL.sql`
+avisan a la API (canal `dogato_kpi` de PostgreSQL) cada vez que se crea, edita o borra un dato que usa algún KPI, desde la
+plataforma o directamente en la base; la bitácora de Redis avisa cuando alguien se conecta por primera vez en el día o se
+bloquea una cuenta. La API recalcula solo los KPIs afectados en uno o dos segundos (`etl/en_vivo.py`) y el dashboard se
+refresca solo cada 5 s. Al iniciar, la API instala esos triggers si faltan y recalcula todo. Para que cada periodo cuente a
+los usuarios que estaban activos en esa fecha, `usuario_estado` guarda el historial de activación de cada usuario (lo llena
+un trigger) y `fn_usuarios_activos_en(momento)` lo consulta. Cada recálculo queda en `etl_ejecuciones` con `origen: en_vivo`
+y el motivo (la tabla que cambió). Se puede apagar con `KPI_EN_VIVO=false` en el `.env`.
+
+Para ver MongoDB con interfaz gráfica: MongoDB Compass (ver `docs/MONGO_WSL.md`, sección 5).
+
 El ETL copia la bitácora de Redis a MongoDB, calcula cada KPI por periodo (y por veterinario cuando aplica) y deja el resultado en `kpi_resultados`, con numerador, denominador, meta y si cumple. Cada ejecución queda registrada en `etl_ejecuciones`. Repetirlo no duplica resultados.
 
 ## Cuentas de desarrollo (las crea el script)
@@ -85,6 +96,7 @@ final borra lo que creó y comprueba que PostgreSQL, Redis y MongoDB quedaron ig
 | `tests/test_bitacora.py` | renovación del índice de sesiones y bitácora de login para los KPIs (Stream y actividad diaria) |
 | `tests/test_etl.py` | ETL de los KPIs con valores conocidos, periodos sin datos, repetición sin duplicados y paso de Redis a MongoDB |
 | `tests/test_dashboard.py` | dashboard: KPIs visibles por rol, series, comparativo entre veterinarios, recálculo y MongoDB caído |
+| `tests/test_en_vivo.py` | KPIs en vivo: triggers y avisos de PostgreSQL, historial de usuarios y recálculo automático en MongoDB |
 
 ## Estructura
 ```

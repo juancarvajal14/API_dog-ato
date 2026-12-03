@@ -10,13 +10,15 @@ Generado a partir de la base de datos creada con `db/DDL.sql` (única fuente del
 - `||--o{` uno a muchos · `||--|o` uno a uno (como mucho). Todas las llaves primarias son `GENERATED ALWAYS AS IDENTITY`.
 - Reglas que el diagrama no muestra y que viven en la BD: correo único sin distinguir mayúsculas, ruta de módulo única, y los triggers
   del menú (2 niveles), de las citas (estados finales, veterinario activo) y del historial (solo lectura, solo de citas completadas).
+  También los de «KPIs en vivo»: `trg_usuario_estado` registra cada alta o cambio de estado de un usuario y los `trg_kpi_*` avisan al API
+  (canal `dogato_kpi`) cuando cambia una tabla que usan los KPIs.
 
 ## Grupos de tablas
 | Grupo | Tablas | Para qué |
 |---|---|---|
 | Catálogos | `tipo_documento`, `estado_cita` | valores repetibles fuera de las tablas de negocio (3FN) |
 | Seguridad (gestionada desde la BD) | `rol`, `perfil`, `modulo`, `permiso`, `perfil_modulo_permiso`, `usuario_perfil` | quién entra, qué menú ve y qué puede hacer (CRUD por módulo) |
-| Personas | `usuario`, `veterinario`, `propietario` | cuentas del sistema, datos profesionales (1:1 con usuario) y dueños de mascotas (sin cuenta) |
+| Personas | `usuario`, `usuario_estado`, `veterinario`, `propietario` | cuentas del sistema, historial de activación de cada cuenta (lo llena un trigger y lo usan los KPIs), datos profesionales (1:1 con usuario) y dueños de mascotas (sin cuenta) |
 | Operación clínica | `mascota`, `cita`, `historial_clinico` | pacientes, atenciones y su registro (1:1 con la cita) |
 
 ## Normalización (3FN)
@@ -43,6 +45,7 @@ erDiagram
   perfil ||--o{ usuario_perfil : "tiene"
   usuario ||--o{ usuario_perfil : "tiene"
   usuario ||--|o veterinario : "es"
+  usuario ||--o{ usuario_estado : "historial"
   tipo_documento {
     int id_tipo_documento PK
     string nombre
@@ -101,6 +104,12 @@ erDiagram
   usuario_perfil {
     int id_usuario PK,FK
     int id_perfil PK,FK
+  }
+  usuario_estado {
+    int id_usuario_estado PK
+    int id_usuario FK
+    bool activo
+    timestamp desde
   }
   veterinario {
     int id_veterinario PK

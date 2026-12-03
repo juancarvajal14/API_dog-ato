@@ -18,11 +18,16 @@ class Contexto:
     def fila(self, sql: str, **parametros) -> dict:
         return dict(self.pg.execute(text(sql), {"ahora": self.ahora, **parametros}).one()._mapping)
 
-    def usuarios_activos(self) -> set[int]:
-        if "activos" not in self._cache:
-            filas = self.pg.execute(text("SELECT id_usuario FROM usuario WHERE activo")).scalars()
-            self._cache["activos"] = set(filas)
-        return self._cache["activos"]
+    def corte(self, p: Periodo) -> datetime:
+        """Momento en que se mide el estado de los usuarios: el fin del periodo, o ahora si el periodo está en curso."""
+        return min(p.fin, self.ahora)
+
+    def usuarios_activos(self, momento: datetime) -> set[int]:
+        clave = ("activos", momento)
+        if clave not in self._cache:
+            filas = self.pg.execute(text("SELECT id_usuario FROM fn_usuarios_activos_en(:m)"), {"m": momento}).scalars()
+            self._cache[clave] = set(filas)
+        return self._cache[clave]
 
     def primera_fecha(self, coleccion: str) -> datetime | None:
         if coleccion not in self._cache:
@@ -68,7 +73,7 @@ def _periodo(p: Periodo) -> dict:
 # ---------- Administrador ----------
 
 def usuarios_conectados(ctx: Contexto, p: Periodo, _) -> dict:
-    activos = ctx.usuarios_activos()
+    activos = ctx.usuarios_activos(ctx.corte(p))
     primera = ctx.primera_fecha("actividad_diaria")
     if primera is None or p.fin <= primera:
         return {"numerador": None, "denominador": None}
@@ -77,7 +82,7 @@ def usuarios_conectados(ctx: Contexto, p: Periodo, _) -> dict:
 
 
 def cuentas_bloqueadas(ctx: Contexto, p: Periodo, _) -> dict:
-    activos = ctx.usuarios_activos()
+    activos = ctx.usuarios_activos(ctx.corte(p))
     primera = ctx.primera_fecha("eventos_login")
     if primera is None or p.fin <= primera:
         return {"numerador": None, "denominador": None}
@@ -135,11 +140,10 @@ def carga_veterinarios(ctx: Contexto, p: Periodo, _) -> dict:
     filas = ctx.pg.execute(text("""
         SELECT count(c.id_cita) AS n
         FROM veterinario v
-        JOIN usuario u USING (id_usuario)
         LEFT JOIN cita c ON c.id_veterinario = v.id_veterinario
                         AND c.fecha_hora >= :inicio AND c.fecha_hora < :fin
-        WHERE u.activo
-        GROUP BY v.id_veterinario"""), _periodo(p)).scalars()
+        WHERE v.id_usuario IN (SELECT id_usuario FROM fn_usuarios_activos_en(:corte))
+        GROUP BY v.id_veterinario"""), {**_periodo(p), "corte": ctx.corte(p)}).scalars()
     return {"cargas": list(filas)}
 
 

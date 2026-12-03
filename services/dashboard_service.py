@@ -206,7 +206,7 @@ def ejecuciones(limite: int) -> list[dict]:
 
 def actualizar() -> dict:
     en_curso = mongo.etl_ejecuciones.find_one(
-        {"estado": "en_curso", "inicio": {"$gte": datetime.now() - EJECUCION_MAXIMA}})
+        {"estado": "en_curso", "origen": {"$ne": "en_vivo"}, "inicio": {"$gte": datetime.now() - EJECUCION_MAXIMA}})
     if en_curso:
         raise ErrorNegocio(409, "Ya hay un cálculo de KPIs en curso, espera a que termine")
     return _ejecucion(ejecutar(origen="plataforma"))

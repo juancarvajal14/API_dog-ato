@@ -1,3 +1,5 @@
+from contextlib import asynccontextmanager
+
 from fastapi import Depends, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -10,12 +12,23 @@ from core.database import get_db
 from core.errors import ErrorNegocio
 from core.mongo_client import mongo_disponible
 from core.redis_client import redis_disponible
+from etl import en_vivo
 from routers import (auth, catalogos, citas, dashboard, historial, mascotas, modulos, perfiles, propietarios, roles,
                      veterinarios)
 
 en_produccion = settings.entorno == "produccion"
+
+
+@asynccontextmanager
+async def ciclo_de_vida(_: FastAPI):
+    en_vivo.iniciar()
+    yield
+    en_vivo.detener()
+
+
 app = FastAPI(
     title="DOG-ATO API",
+    lifespan=ciclo_de_vida,
     docs_url=None if en_produccion else "/docs",
     redoc_url=None if en_produccion else "/redoc",
     openapi_url=None if en_produccion else "/openapi.json",

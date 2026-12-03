@@ -14,6 +14,7 @@ erDiagram
   perfil ||--o{ usuario_perfil : "tiene"
   usuario ||--o{ usuario_perfil : "tiene"
   usuario ||--|o veterinario : "es"
+  usuario ||--o{ usuario_estado : "historial"
   tipo_documento {
     int id_tipo_documento PK
     string nombre
@@ -72,6 +73,12 @@ erDiagram
   usuario_perfil {
     int id_usuario PK,FK
     int id_perfil PK,FK
+  }
+  usuario_estado {
+    int id_usuario_estado PK
+    int id_usuario FK
+    bool activo
+    timestamp desde
   }
   veterinario {
     int id_veterinario PK

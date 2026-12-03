@@ -112,8 +112,8 @@ def _crear_sesion(datos: dict) -> str:
         pipe.set(rc.clave_sesion(token), json.dumps(datos), ex=settings.sesion_ttl)
         pipe.sadd(rc.clave_sesiones_usuario(id_usuario), token)
         pipe.expire(rc.clave_sesiones_usuario(id_usuario), settings.sesion_ttl)
-        bitacora.agregar_actividad(pipe, id_usuario)
-        pipe.execute()
+        posicion = bitacora.agregar_actividad(pipe, id_usuario)
+        bitacora.avisar_actividad(pipe.execute(), posicion)
     except redis.RedisError:
         raise ErrorNegocio(503, SIN_SESIONES)
     return token
@@ -198,8 +198,8 @@ def obtener_sesion(token: str) -> dict | None:
         pipe.expire(rc.clave_sesion(token), settings.sesion_ttl)
         pipe.sadd(rc.clave_sesiones_usuario(id_usuario), token)
         pipe.expire(rc.clave_sesiones_usuario(id_usuario), settings.sesion_ttl)
-        bitacora.agregar_actividad(pipe, id_usuario)
-        pipe.execute()
+        posicion = bitacora.agregar_actividad(pipe, id_usuario)
+        bitacora.avisar_actividad(pipe.execute(), posicion)
     except redis.RedisError:
         raise ErrorNegocio(503, SIN_SESIONES)
     return sesion
